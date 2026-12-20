@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reset,step,planets,add,sub,mul,dot,len,unit,cross,ALIGN_SPEED} from '../simulation.js';
+import {reset,step,planets,add,sub,mul,dot,len,unit,cross,ALIGN_SPEED,setJetpack} from '../simulation.js';
 
 const dt=1/120;
 const noKeys=new Set();
@@ -10,7 +10,7 @@ function advance(s,keys,seconds){for(let i=0;i<seconds/dt;i++)step(s,keys,dt);}
 const near=(a,b,eps=1e-8)=>assert.ok(len(sub(a,b))<eps);
 
 test('unsteered jetpack flies straight through gravity and into space',()=>{
-  const s=reset();s.jet=true;s.pitch=Math.PI/6;
+  const s=reset();s.pitch=Math.PI/6;setJetpack(s,true);
   const origin=s.pos.slice(), heading=look(s);
   let inField=false,inSpace=false;
   for(let i=0;i<120*15;i++){

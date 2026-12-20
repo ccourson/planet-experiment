@@ -1,5 +1,5 @@
 import * as pc from '/playcanvas.mjs';
-import {planets,add,sub,mul,dot,len,unit,rotate,reset} from './simulation.js';
+import {planets,add,sub,mul,dot,len,unit,reset,applyLook,setJetpack,lookDirection,rollAngle} from './simulation.js';
 
 const canvas=document.querySelector('#game'),hud=document.querySelector('#hud');
 const notice=document.querySelector('#notice'),connection=document.querySelector('#connection');
@@ -10,7 +10,6 @@ app.setCanvasResolution(pc.RESOLUTION_AUTO);
 app.scene.ambientLight=new pc.Color(.35,.35,.4);
 app.start();
 window.addEventListener('resize',()=>app.resizeCanvas());
-const vec=a=>new pc.Vec3(...a);
 const targets=[],remote=new Map();
 function material(color,emissive=false){
   const m=new pc.StandardMaterial();m.diffuse=new pc.Color(...color);
@@ -58,16 +57,24 @@ function makeAvatar(id){
   shape('Pack','box',[0,-.65,.36],[.48,.64,.25],pack,root);
   const exhaust=shape('Jetpack','cone',[0,-1.17,.36],[.2,.4,.2],flame,root);
   exhaust.setLocalEulerAngles(180,0,0);
-  return {root,exhaust,view:null,state:null};
+  return {root,exhaust,view:null,state:null,rotation:new pc.Quat()};
 }
 
 let ws,id=null,latest=null,local=null,latency=null,sequence=0,pending=[],lastSnapshot=0;
 let yaw=0,pitch=0,toggleJet=false,alignRequested=false,resetRequested=false,fps=60,elapsed=0;
-const keys=new Set(),allowed=new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft']);
+const keys=new Set(),allowed=new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','KeyQ','KeyE']);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const mix=(a,b,t)=>add(mul(a,1-t),mul(b,t));
 const fmt=a=>a.map(x=>x.toFixed(2)).join(', ');
-const direction=s=>add(mul(s.forward,Math.cos(s.pitch)),mul(s.up,Math.sin(s.pitch)));
+// Quaternion interpolation is for rendering only; the server owns the basis.
+const rotationMatrix=new pc.Mat4(), targetRotation=new pc.Quat(), cameraRotation=new pc.Quat();
+const zero=new pc.Vec3(), basisForward=new pc.Vec3(), basisUp=new pc.Vec3();
+function orientation(forward,up,out){
+  basisForward.set(...forward);basisUp.set(...up);
+  return out.setFromMat4(rotationMatrix.setLookAt(zero,basisForward,basisUp));
+}
+let cameraReady=false;
+const array=v=>[v.x,v.y,v.z];
 const fallback=reset();
 let view={...fallback};
 function status(label,online=false){
@@ -77,7 +84,7 @@ function clearInputs(){keys.clear();yaw=pitch=0;toggleJet=alignRequested=resetRe
 function connect(){
   if(ws && ws.readyState<2)return;
   connectButton.hidden=true;id=null;latest=local=null;latency=null;pending=[];sequence=0;lastSnapshot=0;
-  clearInputs();for(const r of remote.values())r.root.destroy();remote.clear();
+  cameraReady=false;clearInputs();for(const r of remote.values())r.root.destroy();remote.clear();
   status('CONNECTING');notice.textContent='Connecting to local server…';notice.hidden=false;
   const socket=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/game');ws=socket;
   socket.onmessage=e=>{
@@ -165,20 +172,29 @@ app.on('update',dt=>{
     // Smooth server positions; apply unacknowledged look input only for responsive camera.
     const snap=len(sub(view.pos,local.pos))>20;
     view={...local,pos:snap?local.pos:mix(view.pos,local.pos,a),forward:local.forward,pitch:local.pitch};
-    for(const m of [...pending,{yaw,pitch}]){
+    for(const m of [...pending,{yaw,pitch,toggleJet}]){
       if(m.reset)continue;
-      view.forward=rotate(view.forward,view.up,m.yaw);
-      view.pitch=clamp(view.pitch+m.pitch,-1.54,1.54);
+      if(m.toggleJet)setJetpack(view,!view.jet);
+      applyLook(view,m.yaw,m.pitch);
     }
+    if(snap)cameraReady=false;
   }
-  const dir=direction(view);
-  camera.setPosition(...view.pos);camera.lookAt(vec(add(view.pos,dir)),vec(view.up));
+  orientation(lookDirection(view),view.up,targetRotation);
+  if(!cameraReady||(!view.jet&&!view.aligning))cameraRotation.copy(targetRotation);
+  else cameraRotation.slerp(cameraRotation,targetRotation,1-Math.exp(-45*dt));
+  cameraReady=true;
+  camera.setPosition(...view.pos);camera.setRotation(cameraRotation);
+  const dir=array(camera.forward), actualUp=array(camera.up);
   for(const r of remote.values()){
     const p=r.state;
-    if(!r.view||len(sub(r.view.pos,p.pos))>20)r.view={...p};
-    else r.view={...p,pos:mix(r.view.pos,p.pos,a),up:unit(mix(r.view.up,p.up,a)),forward:unit(mix(r.view.forward,p.forward,a))};
+    const snap=!r.view||len(sub(r.view.pos,p.pos))>20;
+    orientation(p.forward,p.up,targetRotation);
+    if(snap)r.rotation.copy(targetRotation);
+    else r.rotation.slerp(r.rotation,targetRotation,a);
+    r.view={...p,pos:snap?p.pos:mix(r.view.pos,p.pos,a)};
     r.root.setPosition(...r.view.pos);
-    r.root.lookAt(vec(add(r.view.pos,r.view.forward)),vec(r.view.up));
+    r.root.setRotation(r.rotation);
+    r.view.up=array(r.root.up);
     r.exhaust.enabled=p.jet;
   }
   elapsed+=dt;
@@ -188,13 +204,18 @@ app.on('update',dt=>{
   const s=local,p=planets.find(p=>p.id===s?.source);
   const nearest=local?planets.reduce((a,b)=>len(sub(s.pos,a.center))-a.radius<len(sub(s.pos,b.center))-b.radius?a:b):null;
   const t=local?pick(view.pos,dir):null;
+  const referenceUp=p?unit(sub(view.pos,p.center)):[0,1,0];
+  const roll=rollAngle(dir,actualUp,referenceUp);
+  const elevation=Math.asin(clamp(dot(dir,referenceUp),-1,1));
   rows('#diagnostics',[
     ['Looking at',t?t.name+' ['+t.id+']':'—'],['Distance',t?t.d.toFixed(2)+' m':'—'],
     ['Position',s?fmt(s.pos)+' m':'—'],['Velocity',s?fmt(s.vel)+' m/s':'—'],
     ['Speed',s?len(s.vel).toFixed(2)+' m/s':'—'],
     ['Altitude',nearest?Math.max(0,len(sub(s.pos,nearest.center))-nearest.radius-1.7).toFixed(2)+' m':'—'],
     ['Nearest planet',nearest?.name??'—'],['Gravity',s?s.gravity.toFixed(2)+' m/s²':'—'],['Gravity source',p?.name??'None'],
-    ['Look vector',local?fmt(dir):'—'],['Pitch',local?(view.pitch*180/Math.PI).toFixed(1)+'°':'—'],
+    ['Look vector',local?fmt(dir):'—'],['Local up',local?fmt(actualUp):'—'],
+    ['Pitch',local?(elevation*180/Math.PI).toFixed(1)+'°':'—'],
+    ['Roll',local&&roll!==null?(roll*180/Math.PI).toFixed(1)+'°':'—'],
     ['Grounded',s?(s.grounded?'YES':'NO'):'—'],['Jetpack',s?(s.jet?'ON':'OFF'):'—'],
     ['Orientation',s?(s.aligning?'ALIGNING':s.jet?'INERTIAL':p?'GRAVITY ALIGNED':'FREE SPACE'):'—'],
     ['Gravity assist',s?(s.jet?'ON':'OFF'):'—'],['FPS',fps.toFixed(0)]

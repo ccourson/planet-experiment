@@ -74,6 +74,16 @@ test('HTTP assets; two clients share authoritative movement, gravity, player IDs
   await until(()=>b.player(a.id).ack===a.seq&&!b.player(a.id).aligning&&dot(unit(b.player(a.id).pos),b.player(a.id).up)>.999);
   assert.equal(b.player(a.id).jet,true);
   assert.ok(len(sub(b.player(a.id).up,frozenUp))>.01);
+  // The other browser receives the same server-owned roll basis.
+  const preRoll=b.player(a.id).up.slice(), preForward=b.player(a.id).forward.slice();
+  for(let i=0;i<6;i++){a.input(['KeyE']);await sleep(100);}
+  a.input([]);
+  await until(()=>b.player(a.id).ack===a.seq&&dot(b.player(a.id).up,preRoll)<.85);
+  const rolled=b.player(a.id);
+  assert.ok(len(sub(rolled.forward,preForward))<1e-8);
+  assert.ok(Math.abs(dot(rolled.up,rolled.forward))<1e-8);
+  await until(()=>a.player(a.id).ack===a.seq);
+  assert.ok(len(sub(a.player(a.id).up,rolled.up))<1e-7);
   a.input([],{reset:true});
   await until(()=>b.player(a.id).ack===a.seq&&b.player(a.id).grounded&&!b.player(a.id).jet);
   assert.ok(len(sub(b.player(a.id).pos,origin))<.01);

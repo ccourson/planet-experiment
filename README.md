@@ -1,6 +1,6 @@
-# Planet Experiment — v0.1.2 Flight Dynamics
+# Planet Experiment — v0.1.3 Six Degrees of Freedom
 
-A locally hosted, browser-based space sandbox prototype. This release preserves multiplayer and fixes flight orientation while retaining the two planets, radial gravity, first-person controls, assisted jetpack, decorative mineral deposits and diagnostic HUD.
+A locally hosted, browser-based space sandbox prototype. This release adds unrestricted three-axis flight rotation while retaining the two planets, radial gravity, first-person controls, assisted jetpack, decorative mineral deposits and diagnostic HUD.
 
 ## 1. Chromebook setup
 
@@ -56,19 +56,24 @@ This prototype has no authentication or TLS. Use on a trusted local network only
 | Key | Action |
 | --- | --- |
 | Click scene | Capture pointer |
-| Mouse | Look |
+| Mouse | Yaw and pitch (unrestricted in flight, bounded when walking) |
 | WASD | Walk / directional flight |
 | Space | Jump / ascend |
 | Left Shift | Descend (jetpack) |
 | J | Toggle assisted jetpack |
-| G | Align with local gravity while flying (one-shot) |
+| Q / E | Roll left / right while flying (90°/second) |
+| G | Level the flight frame with local gravity (one-shot) |
 | R | Reset your player |
 | F3 | Toggle diagnostic HUD |
 | Esc | Release pointer |
 
 Origin is a 150 m radius planet with gravity 9.81 m/s² and field radius 450 m. Frontier is a 90 m radius planet with gravity 5 m/s² and field radius 250 m. They share one coordinate system. Use the jetpack to fly toward Frontier, then turn it off to fall toward the surface once in its gravity field. Reset if lost.
 
-Flight mode locks the reference frame in world space. W follows the crosshair; Space and Shift thrust along your current local up/down. The jetpack still cancels gravity and brakes when thrust is released. Press G inside a gravity field to gradually align with the planet (up to 120 degrees/second); when alignment completes, orientation is fixed again. Turning off the jetpack resumes radial gravity immediately while the camera gradually realigns. The HUD reports INERTIAL, ALIGNING, GRAVITY ALIGNED or FREE SPACE; gravity is the field strength, not the acceleration applied with the jetpack enabled.
+Flight mode uses the character's full orthonormal forward/up/right frame, fixed in world space until steered. Mouse yaw and pitch rotate around the current local axes, allowing full loops and inverted flight without Euler angle singularities. Hold Q or E to roll at 90 degrees/second; W/S, A/D, Space/Shift thrust along the forward, right and up axes respectively. Roll does not change the forward direction. It is ignored while walking.
+
+The jetpack still cancels gravity and brakes when thrust is released. Press G inside a gravity field to level the full frame relative to the planet (up to 120 degrees/second); when alignment completes, the orientation is fixed again. Manual roll cancels a pending alignment. Turning off the jetpack restores radial gravity immediately while gradually leveling the frame; walking pitch becomes bounded again. G and jetpack-off level the frame, which can also change the view's pitch. No alignment is possible outside a gravity field.
+
+The HUD reports INERTIAL, ALIGNING, GRAVITY ALIGNED or FREE SPACE. Gravity is the field strength, not the acceleration applied with the jetpack enabled. Local up is the rendered camera up vector; pitch and signed roll are relative to radial up inside a gravity field or world +Y outside it. Roll is undefined when looking along that reference axis (displayed as a dash). These angles are diagnostics, not Euler state. The server maintains the authoritative orthonormal basis; PlayCanvas uses quaternions to visually interpolate player orientation.
 
 ## Architecture
 
@@ -86,6 +91,7 @@ Browser B ---- WebSocket /game ----+    simulation.js (120 Hz substeps)
 - index.html / style.css: canvas and diagnostics, including reconnect control.
 - test/multiplayer.test.js: simulation checks and real WebSocket integration test using two separate clients.
 - test/flight.test.js: straight-flight, alignment, gravity, antipode and walking regressions.
+- test/rotation.test.js: full local-axis rotations, directional thrust, roll, alignment and mode transitions.
 - package.json / package-lock.json: locked dependencies.
 
 Protocol (JSON): server sends welcome (id, tickRate) then snapshots (tick, tickRate, uptime, players). Each player carries server-owned position, velocity, up, forward, pitch, jet, aligning, grounded, gravity source, acceleration, and last acknowledged input sequence. Clients send input (seq, keys, yaw, pitch, toggleJet, alignGravity, reset), never transforms. Ping/pong reports round-trip time. The client smooths authoritative positions and applies unacknowledged look deltas to the camera; it does not advance physical state. Server tick rate shown in HUD is the configured target, not measured CPU throughput.
@@ -98,7 +104,7 @@ HUD altitude is measured from feet to nearest spherical surface even outside gra
 npm test
 ```
 
-Uses Node's built-in test runner, starts an ephemeral localhost server, and checks both gravity and landing, leaving a gravity field, HTTP assets, unique IDs, spawn separation, movement observed by another client, rejection of client-supplied transforms (ignored), jetpack, resets, ping/pong and disconnect cleanup. Flight regression tests also check straight thrust across a gravity boundary, one-shot G alignment, gradual landing alignment, antipodal alignment and preservation of walking. You do not need to start the game server before running tests.
+Uses Node's built-in test runner, starts an ephemeral localhost server, and checks both gravity and landing, leaving a gravity field, HTTP assets, unique IDs, spawn separation, movement observed by another client, rejection of client-supplied transforms (ignored), jetpack, resets, ping/pong and disconnect cleanup. Flight regression tests also check straight thrust across a gravity boundary, one-shot G alignment, gradual landing alignment, antipodal alignment and preservation of walking. Rotation tests verify opposite rolls, full pitch loops, orthonormality, six-axis thrust, walking limits and alignment. The multiplayer test also confirms that both clients receive the same authoritative roll basis. You do not need to start the game server before running tests.
 
 ## Deliberate limitations
 
