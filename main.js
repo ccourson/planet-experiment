@@ -1,0 +1,204 @@
+import * as pc from '/playcanvas.mjs';
+import {planets,add,sub,mul,dot,len,unit,rotate,reset} from './simulation.js';
+
+const canvas=document.querySelector('#game'),hud=document.querySelector('#hud');
+const notice=document.querySelector('#notice'),connection=document.querySelector('#connection');
+const lamp=document.querySelector('#lamp'),connectButton=document.querySelector('#connect');
+const app=new pc.Application(canvas,{graphicsDeviceOptions:{antialias:true}});
+app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+app.setCanvasResolution(pc.RESOLUTION_AUTO);
+app.scene.ambientLight=new pc.Color(.35,.35,.4);
+app.start();
+window.addEventListener('resize',()=>app.resizeCanvas());
+const vec=a=>new pc.Vec3(...a);
+const targets=[],remote=new Map();
+function material(color,emissive=false){
+  const m=new pc.StandardMaterial();m.diffuse=new pc.Color(...color);
+  if(emissive){m.useLighting=false;m.emissive=new pc.Color(...color);}
+  m.update();return m;
+}
+function shape(name,type,pos,scale,m,parent=app.root){
+  const e=new pc.Entity(name);e.addComponent('render',{type});e.render.material=m;
+  parent.addChild(e);e.setLocalPosition(...pos);e.setLocalScale(...scale);return e;
+}
+for(const p of planets){
+  shape(p.name,'sphere',p.center,[p.radius*2,p.radius*2,p.radius*2],material(p.id==='P-01'?[.23,.48,.37]:[.55,.32,.22]));
+  targets.push({name:p.name,id:p.id,pos:p.center,radius:p.radius});
+}
+let seed=42;
+function rand(){seed=(1664525*seed+1013904223)>>>0;return seed/4294967296;}
+const ore=material([.65,.48,.24]);
+for(let i=0;i<70;i++){
+  const p=planets[i%2],u=i<12?unit([(rand()-.5)*.25,1,(rand()-.5)*.25]):unit([rand()-.5,rand()-.5,rand()-.5]);
+  const size=1+rand()*3,pos=add(p.center,mul(u,p.radius+size*.35));
+  const e=shape('Ore deposit','box',pos,[size,size,size],ore);
+  e.setEulerAngles(rand()*180,rand()*180,rand()*180);
+  targets.push({name:'Ore deposit',id:'ORE-'+i,pos,radius:size*.866});
+}
+const starlight=material([.7,.8,1],true);
+for(let i=0;i<220;i++){
+  const u=unit([rand()-.5,rand()-.5,rand()-.5]);
+  shape('Star','box',mul(u,1800),[2,2,2],starlight);
+}
+const light=new pc.Entity('Sun');light.addComponent('light',{type:'directional',color:new pc.Color(1,.94,.8),intensity:1.7});
+light.setEulerAngles(45,35,0);app.root.addChild(light);
+const camera=new pc.Entity('Camera');camera.addComponent('camera',{clearColor:new pc.Color(.015,.022,.04),nearClip:.1,farClip:4000,fov:75});app.root.addChild(camera);
+
+const suit=material([.82,.88,.9]),visor=material([.15,.68,.86]),pack=material([.22,.28,.34]),flame=material([.3,.8,1],true);
+function makeAvatar(id){
+  const root=new pc.Entity(id);app.root.addChild(root);
+  shape('Torso','box',[0,-.61,0],[.58,.73,.38],suit,root);
+  for(const sign of [-1,1]){
+    shape('Arm','box',[sign*.4,-.63,0],[.18,.66,.22],suit,root);
+    shape('Leg','box',[sign*.16,-1.29,0],[.25,.66,.28],suit,root);
+    shape('Boot','box',[sign*.16,-1.6,-.07],[.26,.18,.42],pack,root);
+  }
+  shape('Helmet','sphere',[0,.02,0],[.65,.65,.65],suit,root);
+  shape('Visor','box',[0,.04,-.28],[.47,.24,.13],visor,root);
+  shape('Pack','box',[0,-.65,.36],[.48,.64,.25],pack,root);
+  const exhaust=shape('Jetpack','cone',[0,-1.17,.36],[.2,.4,.2],flame,root);
+  exhaust.setLocalEulerAngles(180,0,0);
+  return {root,exhaust,view:null,state:null};
+}
+
+let ws,id=null,latest=null,local=null,latency=null,sequence=0,pending=[],lastSnapshot=0;
+let yaw=0,pitch=0,toggleJet=false,resetRequested=false,fps=60,elapsed=0;
+const keys=new Set(),allowed=new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft']);
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const mix=(a,b,t)=>add(mul(a,1-t),mul(b,t));
+const fmt=a=>a.map(x=>x.toFixed(2)).join(', ');
+const direction=s=>add(mul(s.forward,Math.cos(s.pitch)),mul(s.up,Math.sin(s.pitch)));
+const fallback=reset();
+let view={...fallback};
+function status(label,online=false){
+  connection.textContent=label;connection.classList.toggle('online',online);lamp.classList.toggle('online',online);
+}
+function clearInputs(){keys.clear();yaw=pitch=0;toggleJet=resetRequested=false;}
+function connect(){
+  if(ws && ws.readyState<2)return;
+  connectButton.hidden=true;id=null;latest=local=null;latency=null;pending=[];sequence=0;lastSnapshot=0;
+  clearInputs();for(const r of remote.values())r.root.destroy();remote.clear();
+  status('CONNECTING');notice.textContent='Connecting to local server…';notice.hidden=false;
+  const socket=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/game');ws=socket;
+  socket.onmessage=e=>{
+    if(ws!==socket)return;
+    const msg=JSON.parse(e.data);
+    if(msg.type==='welcome'){id=msg.id;status('CONNECTED',true);notice.textContent='Click the scene to play';}
+    if(msg.type==='pong')latency=Math.max(0,performance.now()-msg.t);
+    if(msg.type!=='snapshot')return;
+    latest=msg;lastSnapshot=performance.now();
+    local=msg.players.find(p=>p.id===id);
+    if(local)pending=pending.filter(p=>p.seq>local.ack);
+    const present=new Set();
+    for(const p of msg.players){
+      if(p.id===id)continue;
+      present.add(p.id);
+      if(!remote.has(p.id))remote.set(p.id,makeAvatar(p.id));
+      remote.get(p.id).state=p;
+    }
+    for(const [key,r] of remote)if(!present.has(key)){r.root.destroy();remote.delete(key);}
+  };
+  socket.onclose=()=>{
+    if(ws!==socket)return;
+    status('DISCONNECTED');connectButton.hidden=false;notice.hidden=false;notice.textContent='Server disconnected. Restart it, then reconnect.';
+    clearInputs();latest=local=null;id=null;pending=[];
+    for(const r of remote.values())r.root.destroy();remote.clear();
+    if(document.pointerLockElement===canvas)document.exitPointerLock();
+  };
+  socket.onerror=()=>status('CONNECTION ERROR');
+}
+connectButton.onclick=connect;
+connect();
+function send(m){if(ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<65536){ws.send(JSON.stringify(m));return true;}return false;}
+setInterval(()=>{
+  if(!id)return;
+  const m={type:'input',seq:sequence+1,keys:[...keys],yaw:clamp(yaw,-Math.PI,Math.PI),pitch:clamp(pitch,-Math.PI,Math.PI),toggleJet,reset:resetRequested};
+  if(send(m)){sequence++;pending.push(m);if(pending.length>180)pending.shift();yaw=pitch=0;toggleJet=resetRequested=false;}
+},1000/30);
+setInterval(()=>send({type:'ping',t:performance.now()}),1000);
+canvas.addEventListener('click',()=>{
+  if(!id){connect();return;}
+  try{const p=canvas.requestPointerLock();p?.catch(()=>{});}catch{}
+});
+document.addEventListener('pointerlockchange',()=>{
+  const locked=document.pointerLockElement===canvas;
+  if(!locked)clearInputs();
+  if(id){notice.hidden=locked;notice.textContent='Click the scene to play';}
+});
+window.addEventListener('blur',clearInputs);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInputs();});
+window.addEventListener('keydown',e=>{
+  if(e.code==='F3'){e.preventDefault();if(!e.repeat)hud.hidden=!hud.hidden;return;}
+  if(document.pointerLockElement!==canvas)return;
+  if(allowed.has(e.code)){e.preventDefault();keys.add(e.code);}
+  if(e.repeat)return;
+  if(e.code==='KeyJ')toggleJet=!toggleJet;
+  if(e.code==='KeyR')resetRequested=true;
+});
+window.addEventListener('keyup',e=>keys.delete(e.code));
+document.addEventListener('mousemove',e=>{
+  if(document.pointerLockElement!==canvas)return;
+  yaw-=e.movementX*.002;pitch-=e.movementY*.002;
+});
+function pick(pos,dir){
+  let best=null;
+  const candidates=[...targets,...[...remote].filter(([,r])=>r.view).map(([id,r])=>({id,name:'Player',pos:add(r.view.pos,mul(r.view.up,-.42)),radius:.85}))];
+  for(const t of candidates){
+    const oc=sub(pos,t.pos),b=dot(oc,dir),c=dot(oc,oc)-t.radius*t.radius,disc=b*b-c;
+    if(disc<0)continue;
+    const d=-b-Math.sqrt(disc);
+    if(d>=0&&(!best||d<best.d))best={...t,d};
+  }
+  return best;
+}
+function rows(el,data){
+  const list=document.querySelector(el);
+  list.replaceChildren(...data.flatMap(([k,v])=>{
+    const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;return [dt,dd];
+  }));
+}
+app.on('update',dt=>{
+  fps=fps*.95+.05/Math.max(dt,.001);
+  const a=1-Math.exp(-22*dt);
+  if(local){
+    // Smooth server positions; apply unacknowledged look input only for responsive camera.
+    const snap=len(sub(view.pos,local.pos))>20;
+    view={...local,pos:snap?local.pos:mix(view.pos,local.pos,a),forward:local.forward,pitch:local.pitch};
+    for(const m of [...pending,{yaw,pitch}]){
+      if(m.reset)continue;
+      view.forward=rotate(view.forward,view.up,m.yaw);
+      view.pitch=clamp(view.pitch+m.pitch,-1.54,1.54);
+    }
+  }
+  const dir=direction(view);
+  camera.setPosition(...view.pos);camera.lookAt(vec(add(view.pos,dir)),vec(view.up));
+  for(const r of remote.values()){
+    const p=r.state;
+    if(!r.view||len(sub(r.view.pos,p.pos))>20)r.view={...p};
+    else r.view={...p,pos:mix(r.view.pos,p.pos,a),up:unit(mix(r.view.up,p.up,a)),forward:unit(mix(r.view.forward,p.forward,a))};
+    r.root.setPosition(...r.view.pos);
+    r.root.lookAt(vec(add(r.view.pos,r.view.forward)),vec(r.view.up));
+    r.exhaust.enabled=p.jet;
+  }
+  elapsed+=dt;
+  if(elapsed<.12)return;elapsed=0;
+  if(id&&lastSnapshot&&performance.now()-lastSnapshot>1500)status('WAITING FOR STATE');
+  else if(id)status('CONNECTED',true);
+  const s=local,p=planets.find(p=>p.id===s?.source);
+  const nearest=local?planets.reduce((a,b)=>len(sub(s.pos,a.center))-a.radius<len(sub(s.pos,b.center))-b.radius?a:b):null;
+  const t=local?pick(view.pos,dir):null;
+  rows('#diagnostics',[
+    ['Looking at',t?t.name+' ['+t.id+']':'—'],['Distance',t?t.d.toFixed(2)+' m':'—'],
+    ['Position',s?fmt(s.pos)+' m':'—'],['Velocity',s?fmt(s.vel)+' m/s':'—'],
+    ['Speed',s?len(s.vel).toFixed(2)+' m/s':'—'],
+    ['Altitude',nearest?Math.max(0,len(sub(s.pos,nearest.center))-nearest.radius-1.7).toFixed(2)+' m':'—'],
+    ['Nearest planet',nearest?.name??'—'],['Gravity',s?s.gravity.toFixed(2)+' m/s²':'—'],['Gravity source',p?.name??'None'],
+    ['Look vector',local?fmt(dir):'—'],['Pitch',local?(view.pitch*180/Math.PI).toFixed(1)+'°':'—'],
+    ['Grounded',s?(s.grounded?'YES':'NO'):'—'],['Jetpack',s?(s.jet?'ON':'OFF'):'—'],['FPS',fps.toFixed(0)]
+  ]);
+  rows('#network',[
+    ['Player ID',id??'—'],['Players online',latest?.players.length??'—'],['Server',location.host],
+    ['Round-trip time',latency===null?'—':latency.toFixed(1)+' ms'],['Server tick rate',latest?latest.tickRate+' Hz':'—'],
+    ['Simulation tick',latest?.tick??'—'],['Server uptime',latest?Math.floor(latest.uptime)+' s':'—']
+  ]);
+});
