@@ -1,5 +1,4 @@
-# Validation
-- Node.js v24.24.0: automated simulation and two-WebSocket-client integration tests passed.
-- Headless Chromium with software WebGL: two real pages connected with distinct IDs; both showed two players online; remote player rendered and was identified by looking-at HUD; pointer lock and jetpack ascent worked.
-- Final cosmetic refinement: separated avatar torso, arms, legs and helmet into primitives; changed stars from spheres to boxes to reduce rendering work. JavaScript syntax checked and automated tests rerun.
-- Physical Chromebook and cross-device LAN connectivity remain untested.
+# Validation — v0.1.2
+- Previous v0.1.1 real hardware baseline (reported by Chris): Chromebook 60 FPS, Windows LAN client 200 FPS, ChromeOS port forwarding working, multiplayer and walking verified; Node.js 18.20.4 tests passed.
+- v0.1.2: Node.js automated suite passed all seven tests, including straight unsteered flight passing from a gravity field into space, one-shot G alignment, independent radial acceleration on jetpack shutoff, antipodal alignment, grounded walking, second-planet landing and two real WebSocket clients observing authoritative state.
+- The new version has not yet been manually playtested on physical hardware. Frame rate and subjective camera smoothness need retesting.

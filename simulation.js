@@ -5,6 +5,7 @@ export const planets = [
   {id:'P-02',name:'Frontier',center:[650,120,-350],radius:90,g:5,range:250}
 ];
 export const EYE_HEIGHT=1.7;
+export const ALIGN_SPEED=2*Math.PI/3; // radians/second (120 degrees/s)
 export const add=(a,b)=>a.map((x,i)=>x+b[i]);
 export const sub=(a,b)=>a.map((x,i)=>x-b[i]);
 export const mul=(a,s)=>a.map(x=>x*s);
@@ -16,38 +17,56 @@ export function rotate(v,axis,a){
   return add(add(mul(v,Math.cos(a)),mul(cross(axis,v),Math.sin(a))),mul(axis,dot(axis,v)*(1-Math.cos(a))));
 }
 export function reset(){
-  return {pos:[0,150+EYE_HEIGHT,0],vel:[0,0,0],up:[0,1,0],forward:[0,0,-1],pitch:0,jet:false,grounded:true,source:planets[0],gravity:9.81};
+  return {pos:[0,150+EYE_HEIGHT,0],vel:[0,0,0],up:[0,1,0],forward:[0,0,-1],pitch:0,jet:false,aligning:false,grounded:true,source:planets[0],gravity:9.81};
 }
 export function step(s,keys,dt){
   // Finite, constant-strength gravity fields. Closest surface wins if fields overlap.
   const p=planets.filter(p=>len(sub(s.pos,p.center))<p.range)
     .sort((a,b)=>(len(sub(s.pos,a.center))-a.radius)-(len(sub(s.pos,b.center))-b.radius))[0];
-  const old=s.up;
   s.source=p??null;
   s.gravity=p?.g??0;
-  if(p){
-    s.up=unit(sub(s.pos,p.center));
-    const axis=cross(old,s.up),n=len(axis);
-    // Parallel transport the player's heading onto the new local tangent plane.
-    if(n>1e-7)s.forward=rotate(s.forward,unit(axis),Math.atan2(n,dot(old,s.up)));
+  const gravityUp=p?unit(sub(s.pos,p.center)):null;
+  // While flying, keep the camera basis fixed in world space. Gravity remains
+  // measurable independently of orientation. G requests a one-shot alignment.
+  if(gravityUp && (!s.jet || s.aligning)){
+    const old=s.up;
+    const axis=cross(old,gravityUp), n=len(axis);
+    const angle=Math.atan2(n,Math.max(-1,Math.min(1,dot(old,gravityUp))));
+    if(angle>1e-10){
+      // At the antipode choose a stable rotation axis from the player basis.
+      const rotationAxis=n>1e-10?unit(axis):unit(s.forward);
+      const amount=Math.min(angle,ALIGN_SPEED*dt);
+      s.up=unit(rotate(old,rotationAxis,amount));
+      s.forward=rotate(s.forward,rotationAxis,amount);
+    }
+    s.aligning=angle>ALIGN_SPEED*dt;
+  }else if(!gravityUp){
+    s.aligning=false;
   }
   s.forward=unit(sub(s.forward,mul(s.up,dot(s.forward,s.up))));
   const right=unit(cross(s.forward,s.up));
   const fwd=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0);
   const strafe=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
-  let move=add(mul(s.forward,fwd),mul(right,strafe));
-  let vertical=dot(s.vel,s.up);
-  let tangent=sub(s.vel,mul(s.up,vertical));
   if(s.jet){
-    // Assisted flight cancels gravity; forward thrust follows camera pitch.
+    // Assisted flight cancels gravity and brakes velocity when no key is held.
+    // The fixed world-space orientation makes unsteered thrust straight.
     const look=add(mul(s.forward,Math.cos(s.pitch)),mul(s.up,Math.sin(s.pitch)));
-    move=add(mul(look,fwd),mul(right,strafe));
+    let move=add(mul(look,fwd),mul(right,strafe));
     move=add(move,mul(s.up,(keys.has('Space')?1:0)-(keys.has('ShiftLeft')?1:0)));
     s.vel=add(mul(s.vel,Math.exp(-1.4*dt)),mul(unit(move),55*dt));
   }else{
+    // Physics still uses radial gravity even while the camera is realigning.
+    const physicalUp=gravityUp??s.up;
+    let walkForward=sub(s.forward,mul(physicalUp,dot(s.forward,physicalUp)));
+    if(len(walkForward)<1e-8)walkForward=cross(physicalUp,right);
+    walkForward=unit(walkForward);
+    const walkRight=unit(cross(walkForward,physicalUp));
+    const move=add(mul(walkForward,fwd),mul(walkRight,strafe));
+    let vertical=dot(s.vel,physicalUp);
+    let tangent=sub(s.vel,mul(physicalUp,vertical));
     tangent=add(mul(tangent,Math.exp(-10*dt)),mul(unit(move),60*dt));
     if(s.grounded&&keys.has('Space'))vertical=6;
-    s.vel=add(tangent,mul(s.up,vertical-s.gravity*dt));
+    s.vel=add(tangent,mul(physicalUp,vertical-s.gravity*dt));
   }
   s.pos=add(s.pos,mul(s.vel,dt));
   s.grounded=false;

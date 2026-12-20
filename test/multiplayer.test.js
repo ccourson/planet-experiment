@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import WebSocket from 'ws';
 import { createGameServer } from '../server.js';
-import { planets, reset, step, len, sub } from '../simulation.js';
+import { planets, reset, step, len, sub, unit, dot } from '../simulation.js';
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,timeout=4000){
@@ -65,6 +65,15 @@ test('HTTP assets; two clients share authoritative movement, gravity, player IDs
   assert.equal(b.player(a.id).gravity,9.81);
   a.input(['Space'],{toggleJet:true});
   await until(()=>b.player(a.id).jet&&len(b.player(a.id).vel)>2);
+  // Fly sideways to separate body orientation from planetary radial up.
+  const frozenUp=b.player(a.id).up.slice();
+  for(let i=0;i<10;i++){a.input(['KeyD']);await sleep(100);}
+  await until(()=>dot(unit(b.player(a.id).pos),frozenUp)<.999);
+  assert.ok(len(sub(b.player(a.id).up,frozenUp))<1e-8);
+  a.input([],{alignGravity:true});
+  await until(()=>b.player(a.id).ack===a.seq&&!b.player(a.id).aligning&&dot(unit(b.player(a.id).pos),b.player(a.id).up)>.999);
+  assert.equal(b.player(a.id).jet,true);
+  assert.ok(len(sub(b.player(a.id).up,frozenUp))>.01);
   a.input([],{reset:true});
   await until(()=>b.player(a.id).ack===a.seq&&b.player(a.id).grounded&&!b.player(a.id).jet);
   assert.ok(len(sub(b.player(a.id).pos,origin))<.01);
