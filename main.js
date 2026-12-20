@@ -62,7 +62,7 @@ function makeAvatar(id){
 }
 
 let ws,id=null,latest=null,local=null,latency=null,sequence=0,pending=[],lastSnapshot=0;
-let yaw=0,pitch=0,toggleJet=false,resetRequested=false,fps=60,elapsed=0;
+let yaw=0,pitch=0,toggleJet=false,alignRequested=false,resetRequested=false,fps=60,elapsed=0;
 const keys=new Set(),allowed=new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft']);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const mix=(a,b,t)=>add(mul(a,1-t),mul(b,t));
@@ -73,7 +73,7 @@ let view={...fallback};
 function status(label,online=false){
   connection.textContent=label;connection.classList.toggle('online',online);lamp.classList.toggle('online',online);
 }
-function clearInputs(){keys.clear();yaw=pitch=0;toggleJet=resetRequested=false;}
+function clearInputs(){keys.clear();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
 function connect(){
   if(ws && ws.readyState<2)return;
   connectButton.hidden=true;id=null;latest=local=null;latency=null;pending=[];sequence=0;lastSnapshot=0;
@@ -112,8 +112,8 @@ connect();
 function send(m){if(ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<65536){ws.send(JSON.stringify(m));return true;}return false;}
 setInterval(()=>{
   if(!id)return;
-  const m={type:'input',seq:sequence+1,keys:[...keys],yaw:clamp(yaw,-Math.PI,Math.PI),pitch:clamp(pitch,-Math.PI,Math.PI),toggleJet,reset:resetRequested};
-  if(send(m)){sequence++;pending.push(m);if(pending.length>180)pending.shift();yaw=pitch=0;toggleJet=resetRequested=false;}
+  const m={type:'input',seq:sequence+1,keys:[...keys],yaw:clamp(yaw,-Math.PI,Math.PI),pitch:clamp(pitch,-Math.PI,Math.PI),toggleJet,alignGravity:alignRequested,reset:resetRequested};
+  if(send(m)){sequence++;pending.push(m);if(pending.length>180)pending.shift();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
 },1000/30);
 setInterval(()=>send({type:'ping',t:performance.now()}),1000);
 canvas.addEventListener('click',()=>{
@@ -134,6 +134,7 @@ window.addEventListener('keydown',e=>{
   if(e.repeat)return;
   if(e.code==='KeyJ')toggleJet=!toggleJet;
   if(e.code==='KeyR')resetRequested=true;
+  if(e.code==='KeyG')alignRequested=true;
 });
 window.addEventListener('keyup',e=>keys.delete(e.code));
 document.addEventListener('mousemove',e=>{
@@ -194,7 +195,9 @@ app.on('update',dt=>{
     ['Altitude',nearest?Math.max(0,len(sub(s.pos,nearest.center))-nearest.radius-1.7).toFixed(2)+' m':'—'],
     ['Nearest planet',nearest?.name??'—'],['Gravity',s?s.gravity.toFixed(2)+' m/s²':'—'],['Gravity source',p?.name??'None'],
     ['Look vector',local?fmt(dir):'—'],['Pitch',local?(view.pitch*180/Math.PI).toFixed(1)+'°':'—'],
-    ['Grounded',s?(s.grounded?'YES':'NO'):'—'],['Jetpack',s?(s.jet?'ON':'OFF'):'—'],['FPS',fps.toFixed(0)]
+    ['Grounded',s?(s.grounded?'YES':'NO'):'—'],['Jetpack',s?(s.jet?'ON':'OFF'):'—'],
+    ['Orientation',s?(s.aligning?'ALIGNING':s.jet?'INERTIAL':p?'GRAVITY ALIGNED':'FREE SPACE'):'—'],
+    ['Gravity assist',s?(s.jet?'ON':'OFF'):'—'],['FPS',fps.toFixed(0)]
   ]);
   rows('#network',[
     ['Player ID',id??'—'],['Players online',latest?.players.length??'—'],['Server',location.host],

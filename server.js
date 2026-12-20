@@ -82,7 +82,11 @@ export function createGameServer() {
       p.keys=new Set(m.keys.filter(k=>keysAllowed.has(k)));
       if(m.reset===true){p.state=spawn(p.slot);p.keys.clear();}
       const s=p.state;
-      if(m.toggleJet===true)s.jet=!s.jet;
+      if(m.toggleJet===true){
+        s.jet=!s.jet;
+        s.aligning=false; // enabling flight freezes the current reference frame
+      }
+      if(m.alignGravity===true && s.jet && s.source)s.aligning=true;
       s.forward=rotate(s.forward,s.up,clamp(m.yaw,-Math.PI,Math.PI));
       s.pitch=clamp(s.pitch+clamp(m.pitch,-Math.PI,Math.PI),-1.54,1.54);
     });
