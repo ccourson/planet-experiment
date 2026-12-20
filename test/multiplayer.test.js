@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import WebSocket from 'ws';
+import { createGameServer } from '../server.js';
+import { planets, reset, step, len, sub } from '../simulation.js';
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,timeout=4000){
+  const deadline=Date.now()+timeout;
+  while(Date.now()<deadline){const value=fn();if(value)return value;await sleep(20);}
+  throw new Error('Timed out waiting for state');
+}
+async function client(url){
+  const ws=new WebSocket(url);
+  const c={ws,id:null,snapshot:null,pong:null,seq:0};
+  ws.on('message',data=>{
+    const m=JSON.parse(data);
+    if(m.type==='welcome')c.id=m.id;
+    if(m.type==='snapshot')c.snapshot=m;
+    if(m.type==='pong')c.pong=m;
+  });
+  c.input=(keys=[],extra={})=>ws.send(JSON.stringify({type:'input',seq:++c.seq,keys,yaw:0,pitch:0,...extra}));
+  c.player=id=>c.snapshot?.players.find(p=>p.id===id);
+  await until(()=>c.id&&c.snapshot);
+  return c;
+}
+
+test('radial gravity, jump, jetpack and second planet',()=>{
+  const s=reset();
+  step(s,new Set(['Space']),1/120);
+  assert.ok(s.pos[1]>151.7);assert.equal(s.source.id,'P-01');
+  const fly=reset();fly.jet=true;
+  for(let i=0;i<120*12;i++)step(fly,new Set(['Space']),1/120);
+  assert.ok(len(fly.pos)>planets[0].range);assert.equal(fly.source,null);
+  const p=planets[1];const land=reset();
+  land.pos=[p.center[0],p.center[1]+p.radius+5,p.center[2]];
+  for(let i=0;i<240;i++)step(land,new Set(),1/120);
+  assert.equal(land.source.id,p.id);assert.equal(land.grounded,true);
+  assert.ok(Math.abs(len(sub(land.pos,p.center))-p.radius-1.7)<1e-6);
+});
+
+test('HTTP assets; two clients share authoritative movement, gravity, player IDs and disconnects',async t=>{
+  const game=createGameServer();
+  t.after(()=>game.close());
+  game.server.listen(0,'127.0.0.1');await once(game.server,'listening');
+  const port=game.server.address().port, url='ws://127.0.0.1:'+port+'/game';
+  for(const path of ['/','/main.js','/style.css','/simulation.js','/playcanvas.mjs']){
+    const response=await fetch('http://127.0.0.1:'+port+path);
+    assert.equal(response.status,200,path);await response.arrayBuffer();
+  }
+  assert.equal((await fetch('http://127.0.0.1:'+port+'/server.js')).status,404);
+  const a=await client(url),b=await client(url);
+  t.after(()=>{a.ws.terminate();b.ws.terminate();});
+  await until(()=>a.snapshot.players.length===2&&b.snapshot.players.length===2);
+  assert.notEqual(a.id,b.id);
+  const origin=a.player(a.id).pos, other=b.player(b.id).pos;
+  assert.ok(len(sub(origin,other))>2);
+  // A sends movement; B observes it. A cannot supply arbitrary position.
+  a.input(['KeyW'],{pos:[999999,999999,999999]});
+  await until(()=>len(sub(b.player(a.id).pos,origin))>0.8);
+  assert.ok(len(sub(b.player(a.id).pos,origin))<10);
+  assert.ok(len(sub(b.player(b.id).pos,other))<0.01);
+  assert.equal(b.player(a.id).source,'P-01');
+  assert.equal(b.player(a.id).gravity,9.81);
+  a.input(['Space'],{toggleJet:true});
+  await until(()=>b.player(a.id).jet&&len(b.player(a.id).vel)>2);
+  a.input([],{reset:true});
+  await until(()=>b.player(a.id).ack===a.seq&&b.player(a.id).grounded&&!b.player(a.id).jet);
+  assert.ok(len(sub(b.player(a.id).pos,origin))<.01);
+  assert.equal(a.snapshot.tickRate,30);
+  a.ws.send(JSON.stringify({type:'ping',t:123}));await until(()=>a.pong?.t===123);
+  b.ws.close();await until(()=>a.snapshot.players.length===1);
+});

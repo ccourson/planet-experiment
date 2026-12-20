@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Planet Experiment | Multiplayer</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<canvas id="game" aria-label="Planet Experiment game"></canvas>
+<aside id="hud">
+  <header><span>PLANET EXPERIMENT</span><small>v0.1.1</small></header>
+  <div class="status"><i id="lamp"></i><span id="connection">STARTING</span><button id="connect" hidden>Reconnect</button></div>
+  <section><h2>SIMULATION</h2><dl id="diagnostics"></dl></section>
+  <section><h2>NETWORK</h2><dl id="network"></dl></section>
+</aside>
+<div id="cross" aria-hidden="true"></div>
+<div id="notice" role="status">Loading game…</div>
+<div id="help"><b>WASD</b> Move <b>Mouse</b> Look <b>Space</b> Jump / ascend <b>Shift</b> Descend <b>J</b> Jetpack <b>R</b> Reset <b>F3</b> HUD <b>Esc</b> Release</div>
+<script type="module" src="main.js"></script>
+</body></html>
