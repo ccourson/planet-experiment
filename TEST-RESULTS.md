@@ -1,6 +1,6 @@
-# Validation — v0.1.3
-- v0.1.1 real hardware baseline (reported by Chris): Chromebook 60 FPS, Windows LAN client 200 FPS, ChromeOS port forwarding working, multiplayer and walking verified; Node.js 18.20.4 tests passed.
-- v0.1.2: all seven automated tests passed. Chris then reported the flight patch worked well and felt nice on his setup.
-- v0.1.3: all 13 automated tests passed on Node.js 24.24.0, retaining prior flight, gravity, walking and two-client synchronization coverage. New tests cover opposite Q/E roll, full pitch loops, repeated mixed-axis rotation, six local thrust directions, mode transitions, manual roll cancellation of G, straight forward thrust during roll, and synchronized server-owned roll.
-- Actual headless Chromium WebGL browser smoke: loaded the v0.1.3 HUD, connected a second WebSocket client, captured mouse, enabled jetpack, held E, observed changing roll and local up readouts, pressed G and confirmed roll returned within 3 degrees of level. No browser page errors were reported.
-- Physical Chromebook/Windows performance and subjective flight feel of this release still need retesting.
+# Validation — v0.1.4
+- Previous v0.1.1 physical hardware baseline (Chris): Chromebook 60 FPS, Windows LAN client 200 FPS, ChromeOS port forwarding working; Node.js 18.20.4 tests passed. v0.1.2 and v0.1.3 were accepted on Chris's setup.
+- v0.1.4: all 16 automated tests passed on Node.js 24.24.0, including all previous flight and multiplayer cases plus deterministic world parity, stale input and transform rejection, and the actual worker entry tested via Node worker_threads messaging adapter.
+- Static build generated successfully. Actual headless Chromium WebGL smoke with Python static HTTP server at /planet-experiment/: menu, disabled multiplayer option, single-player worker, HUD, pointer lock and jetpack ascent passed. No WebSocket connections or requests outside the static host.
+- Actual Chromium smoke on Node edition: multiplayer, return to menu, single-player, return to menu, new multiplayer session (new player ID) passed. No browser page errors.
+- GitHub Pages workflow supplied but not executed on GitHub; physical Chromebook/Windows playtesting and performance for this release remain to be checked.

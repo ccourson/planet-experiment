@@ -4,35 +4,26 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { WebSocketServer, WebSocket } from 'ws';
-import { planets, reset, step, applyLook, setJetpack, unit, mul, add } from './simulation.js';
+import { createWorld, TICK_RATE, PHYSICS_RATE } from './world.js';
 
-export const TICK_RATE = 30;
-const keysAllowed = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','KeyQ','KeyE']);
-const clamp = (x,min,max) => Math.max(min, Math.min(max,x));
+export { TICK_RATE };
 const files = {
   '/': ['index.html','text/html'],
   '/index.html': ['index.html','text/html'],
   '/main.js': ['main.js','text/javascript'],
   '/simulation.js': ['simulation.js','text/javascript'],
+  '/world.js': ['world.js','text/javascript'],
+  '/deployment.js': ['deployment.js','text/javascript'],
+  '/transport/local.js': ['transport/local.js','text/javascript'],
+  '/transport/websocket.js': ['transport/websocket.js','text/javascript'],
+  '/workers/simulation-worker.js': ['workers/simulation-worker.js','text/javascript'],
   '/style.css': ['style.css','text/css'],
   '/playcanvas.mjs': ['node_modules/playcanvas/build/playcanvas.mjs','text/javascript']
 };
 
-function spawn(slot) {
-  const s = reset();
-  // Separate adjacent arrivals by about 4 metres, on the planet surface.
-  const angle = Math.PI/2 + (slot-1)*2.399963;
-  const r = 4 * Math.sqrt(slot);
-  s.up = unit([r*Math.cos(angle),150,r*Math.sin(angle)]);
-  s.pos = add(planets[0].center,mul(s.up,151.7));
-  s.forward = unit([0,s.up[2],-s.up[1]]);
-  return s;
-}
-
 export function createGameServer() {
-  const players = new Map();
-  let serial = 0, tick = 0;
-  const started = performance.now();
+  const world=createWorld();
+  const players=new Map(); // transport-specific socket and rate-limit state
   const server = http.createServer(async (req,res) => {
     const file = files[req.url?.split('?')[0]];
     if (!file || !['GET','HEAD'].includes(req.method)) {
@@ -59,52 +50,28 @@ export function createGameServer() {
       ws.send(JSON.stringify(msg));
   };
   wss.on('connection',ws => {
-    const id = 'PLAYER-'+String(++serial).padStart(3,'0');
-    const used = new Set([...players.values()].map(p=>p.slot));
-    let slot = 0; while(used.has(slot)) slot++;
-    const p = {id,slot,ws,state:spawn(slot),keys:new Set(),ack:0,lastInput:performance.now(),alive:true,rateStart:performance.now(),messages:0};
+    const welcome=world.join();
+    if(!welcome){ws.close(1013,'World full');return;}
+    const id=welcome.id;
+    const p={ws,alive:true,rateStart:performance.now(),messages:0};
     players.set(id,p);
-    send(ws,{type:'welcome',id,tickRate:TICK_RATE});
+    send(ws,welcome);
     ws.on('pong',()=>p.alive=true);
     ws.on('error',()=>ws.terminate());
-    ws.on('close',()=>players.delete(id));
+    ws.on('close',()=>{players.delete(id);world.leave(id);});
     ws.on('message',raw=>{
       const now = performance.now();
       if(now-p.rateStart>1000){p.rateStart=now;p.messages=0;}
       if(++p.messages>120){ws.close(1008,'Rate limit');return;}
       let m; try{m=JSON.parse(raw.toString());}catch{return;}
-      if(!m || typeof m!=='object')return;
-      if(m.type==='ping' && Number.isFinite(m.t)){send(ws,{type:'pong',t:m.t});return;}
-      if(m.type!=='input'||!Number.isSafeInteger(m.seq)||m.seq<=p.ack||
-         !Array.isArray(m.keys)||!Number.isFinite(m.yaw)||!Number.isFinite(m.pitch))return;
-      p.ack=m.seq;
-      p.lastInput=now;
-      p.keys=new Set(m.keys.filter(k=>keysAllowed.has(k)));
-      if(m.reset===true){p.state=spawn(p.slot);p.keys.clear();}
-      const s=p.state;
-      if(m.toggleJet===true)setJetpack(s,!s.jet);
-      if(m.alignGravity===true && s.jet && s.source)s.aligning=true;
-      applyLook(s,clamp(m.yaw,-Math.PI,Math.PI),clamp(m.pitch,-Math.PI,Math.PI));
+      const reply=world.receive(id,m);
+      if(reply)send(ws,reply);
     });
   });
-  let previous=performance.now(), accumulator=0;
   const loop=setInterval(()=>{
-    const now=performance.now();
-    accumulator+=Math.min((now-previous)/1000,0.25);
-    previous=now;
-    let advanced=false;
-    while(accumulator>=1/TICK_RATE){
-      accumulator-=1/TICK_RATE;tick++;advanced=true;
-      for(const p of players.values()){
-        if(now-p.lastInput>500)p.keys.clear();
-        for(let i=0;i<4;i++)step(p.state,p.keys,1/120);
-      }
-    }
-    if(!advanced)return;
-    const msg={type:'snapshot',tick,tickRate:TICK_RATE,uptime:(now-started)/1000,
-      players:[...players.values()].map(p=>({id:p.id,ack:p.ack,...p.state,source:p.state.source?.id??null}))};
-    for(const p of players.values())send(p.ws,msg);
-  }, 1000/120);
+    const msg=world.advance();
+    if(msg)for(const p of players.values())send(p.ws,msg);
+  },1000/PHYSICS_RATE);
   const heartbeat=setInterval(()=>{
     for(const p of players.values()){
       if(!p.alive){p.ws.terminate();continue;}

@@ -1,9 +1,9 @@
 {
   "name":"planet-experiment",
-  "version":"0.1.3",
+  "version":"0.1.4",
   "private":true,
   "type":"module",
-  "scripts":{"start":"node server.js","test":"node --test"},
+  "scripts":{"start":"node server.js","test":"node --test","build":"node scripts/build-static.js"},
   "engines":{"node":">=20"},
   "dependencies":{"playcanvas":"2.8.0","ws":"8.23.4"}
 }

@@ -1,9 +1,20 @@
-import * as pc from '/playcanvas.mjs';
+import * as pc from './playcanvas.mjs';
+import {openLocal} from './transport/local.js';
+import {openWebSocket} from './transport/websocket.js';
+import {MULTIPLAYER_AVAILABLE} from './deployment.js';
+import {INPUT_KEYS} from './world.js';
 import {planets,add,sub,mul,dot,len,unit,reset,applyLook,setJetpack,lookDirection,rollAngle} from './simulation.js';
 
 const canvas=document.querySelector('#game'),hud=document.querySelector('#hud');
 const notice=document.querySelector('#notice'),connection=document.querySelector('#connection');
 const lamp=document.querySelector('#lamp'),connectButton=document.querySelector('#connect');
+const menu=document.querySelector('#launch'),menuButton=document.querySelector('#menu-button');
+const help=document.querySelector('#help'),crosshair=document.querySelector('#cross');
+const singleButton=document.querySelector('#single-player'),multiButton=document.querySelector('#multiplayer');
+multiButton.disabled=!MULTIPLAYER_AVAILABLE;
+document.querySelector('#multi-description').textContent=MULTIPLAYER_AVAILABLE
+  ? 'Join the shared universe on this server.'
+  : 'Available in the Node.js server edition.';
 const app=new pc.Application(canvas,{graphicsDeviceOptions:{antialias:true}});
 app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
 app.setCanvasResolution(pc.RESOLUTION_AUTO);
@@ -60,9 +71,9 @@ function makeAvatar(id){
   return {root,exhaust,view:null,state:null,rotation:new pc.Quat()};
 }
 
-let ws,id=null,latest=null,local=null,latency=null,sequence=0,pending=[],lastSnapshot=0;
+let transport=null,mode=null,generation=0,id=null,latest=null,local=null,latency=null,sequence=0,pending=[],lastSnapshot=0;
 let yaw=0,pitch=0,toggleJet=false,alignRequested=false,resetRequested=false,fps=60,elapsed=0;
-const keys=new Set(),allowed=new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','KeyQ','KeyE']);
+const keys=new Set(),allowed=new Set(INPUT_KEYS);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const mix=(a,b,t)=>add(mul(a,1-t),mul(b,t));
 const fmt=a=>a.map(x=>x.toFixed(2)).join(', ');
@@ -81,16 +92,32 @@ function status(label,online=false){
   connection.textContent=label;connection.classList.toggle('online',online);lamp.classList.toggle('online',online);
 }
 function clearInputs(){keys.clear();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
-function connect(){
-  if(ws && ws.readyState<2)return;
+function resetSession(){
+  generation++;
+  transport?.close();transport=null;
   connectButton.hidden=true;id=null;latest=local=null;latency=null;pending=[];sequence=0;lastSnapshot=0;
-  cameraReady=false;clearInputs();for(const r of remote.values())r.root.destroy();remote.clear();
-  status('CONNECTING');notice.textContent='Connecting to local server…';notice.hidden=false;
-  const socket=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/game');ws=socket;
-  socket.onmessage=e=>{
-    if(ws!==socket)return;
-    const msg=JSON.parse(e.data);
-    if(msg.type==='welcome'){id=msg.id;status('CONNECTED',true);notice.textContent='Click the scene to play';}
+  view=reset();cameraReady=false;clearInputs();
+  for(const r of remote.values())r.root.destroy();remote.clear();
+}
+function showMenu(){
+  resetSession();mode=null;
+  if(document.pointerLockElement===canvas)document.exitPointerLock();
+  menu.hidden=false;menuButton.hidden=true;hud.hidden=true;
+  notice.hidden=true;help.hidden=true;crosshair.hidden=true;
+}
+function connect(selected){
+  if(!selected||(selected==='multi'&&!MULTIPLAYER_AVAILABLE))return;
+  resetSession();mode=selected;
+  menu.hidden=true;menuButton.hidden=false;hud.hidden=false;help.hidden=false;crosshair.hidden=false;
+  status('STARTING');notice.textContent=mode==='solo'?'Starting local simulation…':'Connecting to server…';notice.hidden=false;
+  const current=generation;
+  function onMessage(msg){
+    if(current!==generation)return;
+    if(msg.type==='welcome'){
+      id=msg.id;status(mode==='solo'?'LOCAL SIMULATION':'CONNECTED',true);
+      notice.textContent='Click the scene to play';
+      notice.hidden=document.pointerLockElement===canvas;
+    }
     if(msg.type==='pong')latency=Math.max(0,performance.now()-msg.t);
     if(msg.type!=='snapshot')return;
     latest=msg;lastSnapshot=performance.now();
@@ -104,19 +131,26 @@ function connect(){
       remote.get(p.id).state=p;
     }
     for(const [key,r] of remote)if(!present.has(key)){r.root.destroy();remote.delete(key);}
-  };
-  socket.onclose=()=>{
-    if(ws!==socket)return;
-    status('DISCONNECTED');connectButton.hidden=false;notice.hidden=false;notice.textContent='Server disconnected. Restart it, then reconnect.';
-    clearInputs();latest=local=null;id=null;pending=[];
-    for(const r of remote.values())r.root.destroy();remote.clear();
+  }
+  function onClose(message){
+    if(current!==generation)return;
+    resetSession();
+    status(mode==='solo'?'LOCAL SIMULATION STOPPED':'DISCONNECTED');
+    connectButton.textContent=mode==='solo'?'Restart':'Reconnect';
+    connectButton.hidden=false;hud.hidden=false;notice.hidden=false;notice.textContent=message;
     if(document.pointerLockElement===canvas)document.exitPointerLock();
-  };
-  socket.onerror=()=>status('CONNECTION ERROR');
+  }
+  try{
+    transport=(mode==='solo'?openLocal:openWebSocket)({onMessage,onClose});
+  }catch{
+    onClose('Unable to start this mode. Try again or return to the menu.');
+  }
 }
-connectButton.onclick=connect;
-connect();
-function send(m){if(ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<65536){ws.send(JSON.stringify(m));return true;}return false;}
+singleButton.onclick=()=>connect('solo');
+multiButton.onclick=()=>connect('multi');
+menuButton.onclick=showMenu;
+connectButton.onclick=()=>connect(mode);
+function send(m){return transport?.send(m)??false;}
 setInterval(()=>{
   if(!id)return;
   const m={type:'input',seq:sequence+1,keys:[...keys],yaw:clamp(yaw,-Math.PI,Math.PI),pitch:clamp(pitch,-Math.PI,Math.PI),toggleJet,alignGravity:alignRequested,reset:resetRequested};
@@ -124,7 +158,7 @@ setInterval(()=>{
 },1000/30);
 setInterval(()=>send({type:'ping',t:performance.now()}),1000);
 canvas.addEventListener('click',()=>{
-  if(!id){connect();return;}
+  if(!id||!menu.hidden)return;
   try{const p=canvas.requestPointerLock();p?.catch(()=>{});}catch{}
 });
 document.addEventListener('pointerlockchange',()=>{
@@ -135,7 +169,7 @@ document.addEventListener('pointerlockchange',()=>{
 window.addEventListener('blur',clearInputs);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInputs();});
 window.addEventListener('keydown',e=>{
-  if(e.code==='F3'){e.preventDefault();if(!e.repeat)hud.hidden=!hud.hidden;return;}
+  if(mode&&e.code==='F3'){e.preventDefault();if(!e.repeat)hud.hidden=!hud.hidden;return;}
   if(document.pointerLockElement!==canvas)return;
   if(allowed.has(e.code)){e.preventDefault();keys.add(e.code);}
   if(e.repeat)return;
@@ -200,7 +234,7 @@ app.on('update',dt=>{
   elapsed+=dt;
   if(elapsed<.12)return;elapsed=0;
   if(id&&lastSnapshot&&performance.now()-lastSnapshot>1500)status('WAITING FOR STATE');
-  else if(id)status('CONNECTED',true);
+  else if(id)status(mode==='solo'?'LOCAL SIMULATION':'CONNECTED',true);
   const s=local,p=planets.find(p=>p.id===s?.source);
   const nearest=local?planets.reduce((a,b)=>len(sub(s.pos,a.center))-a.radius<len(sub(s.pos,b.center))-b.radius?a:b):null;
   const t=local?pick(view.pos,dir):null;
@@ -221,8 +255,11 @@ app.on('update',dt=>{
     ['Gravity assist',s?(s.jet?'ON':'OFF'):'—'],['FPS',fps.toFixed(0)]
   ]);
   rows('#network',[
-    ['Player ID',id??'—'],['Players online',latest?.players.length??'—'],['Server',location.host],
-    ['Round-trip time',latency===null?'—':latency.toFixed(1)+' ms'],['Server tick rate',latest?latest.tickRate+' Hz':'—'],
-    ['Simulation tick',latest?.tick??'—'],['Server uptime',latest?Math.floor(latest.uptime)+' s':'—']
+    ['Mode',mode==='solo'?'SINGLE-PLAYER':mode==='multi'?'MULTIPLAYER':'—'],
+    ['Player ID',id??'—'],[mode==='solo'?'Local players':'Players online',latest?.players.length??'—'],
+    ['Simulation host',mode==='solo'?'WEB WORKER':mode==='multi'?location.host:'—'],
+    ['Round-trip time',mode==='solo'?'LOCAL':latency===null?'—':latency.toFixed(1)+' ms'],
+    ['Tick rate',latest?latest.tickRate+' Hz':'—'],
+    ['Simulation tick',latest?.tick??'—'],['Uptime',latest?Math.floor(latest.uptime)+' s':'—']
   ]);
 });

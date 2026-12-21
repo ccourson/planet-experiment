@@ -45,7 +45,7 @@ test('HTTP assets; two clients share authoritative movement, gravity, player IDs
   t.after(()=>game.close());
   game.server.listen(0,'127.0.0.1');await once(game.server,'listening');
   const port=game.server.address().port, url='ws://127.0.0.1:'+port+'/game';
-  for(const path of ['/','/main.js','/style.css','/simulation.js','/playcanvas.mjs']){
+  for(const path of ['/','/main.js','/style.css','/simulation.js','/playcanvas.mjs','/world.js','/deployment.js','/transport/local.js','/transport/websocket.js','/workers/simulation-worker.js']){
     const response=await fetch('http://127.0.0.1:'+port+path);
     assert.equal(response.status,200,path);await response.arrayBuffer();
   }

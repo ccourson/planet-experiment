@@ -1,8 +1,10 @@
-# Planet Experiment — v0.1.3 Six Degrees of Freedom
+# Planet Experiment — v0.1.4 Dual-Mode Simulation
 
-A locally hosted, browser-based space sandbox prototype. This release adds unrestricted three-axis flight rotation while retaining the two planets, radial gravity, first-person controls, assisted jetpack, decorative mineral deposits and diagnostic HUD.
+A browser-based space sandbox prototype with single-player and multiplayer modes. This release shares the same world simulation between a browser Web Worker and the Node.js server, retaining the two planets, radial gravity, first-person controls, assisted jetpack, decorative mineral deposits and diagnostic HUD.
 
-## 1. Chromebook setup
+## 1. Chromebook setup (development or multiplayer)
+
+Players using the published browser demo do not need to install Node.js, npm or any other game software. The following steps are only for development or running a multiplayer server.
 
 Use the ChromeOS Linux development environment (Terminal / penguin). Extract this ZIP into your Linux files or copy the extracted folder into your Linux home directory.
 
@@ -28,10 +30,12 @@ npm start
 
 Adjust the cd path if you extracted the folder elsewhere. npm ci downloads the exact locked PlayCanvas and ws dependencies once. Afterwards the game runs locally without Internet access or any CDN. Keep the terminal running. Open **http://localhost:8000** in Chrome.
 
+The launch screen offers Single-player (local browser worker) and Multiplayer (shared Node.js world). Click a mode then click the scene to capture the mouse. Escape releases the pointer; click Menu to end the current session and choose again. Every single-player tab has its own private world, and switching modes or refreshing starts a fresh session. No saved games or persistent world state yet.
+
 ## 2. Two browser windows
 
 1. Open http://localhost:8000 in two Chrome windows (or one regular and one incognito).
-2. Both HUDs should show CONNECTED, different player IDs, and Players online = 2.
+2. Select Multiplayer in both windows. Both HUDs should show CONNECTED, different player IDs, and Players online = 2.
 3. The second player spawns about four metres behind the first, facing the first. The white geometric astronaut should be visible ahead.
 4. Click the game in one window, move with WASD and toggle J. Click the other window to observe the first player's movements. Escape releases the mouse.
 5. Press F3 to hide/show the HUD. R returns your own character to its spawn; it does not reset others.
@@ -40,7 +44,29 @@ Adjust the cd path if you extracted the folder elsewhere. npm ci downloads the e
 
 Each connection gets a new ID. Refreshing or reconnecting spawns a new player, not a persistent account.
 
-## 3. LAN connections
+## 3. Static single-player edition
+
+Build the static distribution:
+
+```sh
+npm run build
+python3 -m http.server 8080 --directory dist
+```
+
+Open http://localhost:8080 and choose Single-player. The generated dist/ folder contains the engine, its license, scripts, styles and worker; no Node.js server, CDN or WebSocket is needed at play time. Use any static HTTP(S) host, including a project subdirectory. Opening index.html directly with file:// is not supported (ES modules and module workers require an HTTP origin).
+
+The static build intentionally disables Multiplayer. Run npm start or visit a separately hosted Node.js edition to join a shared universe. This avoids cross-origin WebSocket and mixed-content problems. Browser caching/PWA installation and persistent save games are not yet implemented.
+
+### Publish via GitHub Pages
+
+1. Push the update to dev, test, then merge to main and tag v0.1.4.
+2. On GitHub open the repository **Settings > Pages**; set **Build and deployment > Source** to **GitHub Actions**.
+3. Open **Actions > Publish browser demo > Run workflow** and choose main if the first deployment did not automatically run. The included workflow installs locked dependencies with Node.js 24, runs tests, builds dist/ and deploys only from main.
+4. The expected project URL is https://ccourson.github.io/planet-experiment/ (assuming the repository is public and has that name). Link the published URL from ChrisBot Labs.
+
+Alternatively upload the contents of dist/ to any ordinary static web host. Keep the folder structure, including transport/ and workers/. Do not publish the entire development repository or node_modules.
+
+## 4. LAN connections
 
 Server defaults to 0.0.0.0:8000. On a conventional Linux host, other devices on the same trusted Wi-Fi/LAN can browse http://HOST_LAN_IP:8000 subject to firewall/router rules.
 
@@ -78,23 +104,32 @@ The HUD reports INERTIAL, ALIGNING, GRAVITY ALIGNED or FREE SPACE. Gravity is th
 ## Architecture
 
 ```
-Browser A ---- WebSocket /game ----+
-                                    | Node.js server (HTTP + ws)
-Browser B ---- WebSocket /game ----+    simulation.js (120 Hz substeps)
-                                    |    30 Hz input/state synchronization
-                                    +    one shared in-memory world
+Single-player browser --- postMessage --- Web Worker ---- private world
+                                             |
+                                      world.js + simulation.js
+                                             |
+Multiplayer browsers ----- WebSockets --- Node server ---- shared world
+
+Both modes: 30 Hz snapshots, 120 Hz physics substeps.
 ```
 
-- server.js: static HTTP allowlist, WebSocket protocol, unique IDs, spawning, heartbeat, input validation, stale-input timeout, authoritative simulation.
+- world.js: shared authoritative world, player registry, IDs, spawning, validated inputs, stale-input timeout and fixed-step clock.
+- server.js: static HTTP allowlist, WebSocket connections, heartbeat, rate limiting; delegates simulation to world.js.
+- workers/simulation-worker.js: runs the same world.js in one private browser worker.
+- transport/local.js and transport/websocket.js: common send/close/message interface for the two hosts.
+- deployment.js: enables multiplayer in the Node-hosted edition; static build generates a single-player-only configuration.
+- scripts/build-static.js: copies browser-only modules and PlayCanvas into dist/.
+- .github/workflows/pages.yml: tests, builds and publishes main to GitHub Pages.
 - simulation.js: pure vector math, planet definitions, radial gravity, position/velocity integration, sphere collision and assisted flight.
 - main.js: PlayCanvas rendering, primitive scenery and remote astronauts, controls, interpolated positions, responsive local camera aim, approximate look-at targeting and HUD.
 - index.html / style.css: canvas and diagnostics, including reconnect control.
 - test/multiplayer.test.js: simulation checks and real WebSocket integration test using two separate clients.
 - test/flight.test.js: straight-flight, alignment, gravity, antipode and walking regressions.
+- test/world.test.js: deterministic shared-world parity, input validation, worker protocol and independent sessions.
 - test/rotation.test.js: full local-axis rotations, directional thrust, roll, alignment and mode transitions.
 - package.json / package-lock.json: locked dependencies.
 
-Protocol (JSON): server sends welcome (id, tickRate) then snapshots (tick, tickRate, uptime, players). Each player carries server-owned position, velocity, up, forward, pitch, jet, aligning, grounded, gravity source, acceleration, and last acknowledged input sequence. Clients send input (seq, keys, yaw, pitch, toggleJet, alignGravity, reset), never transforms. Ping/pong reports round-trip time. The client smooths authoritative positions and applies unacknowledged look deltas to the camera; it does not advance physical state. Server tick rate shown in HUD is the configured target, not measured CPU throughput.
+Protocol (message objects; JSON over WebSockets, structured clone over worker messaging): authority sends welcome (id, tickRate) then snapshots (tick, tickRate, uptime, players). Each player carries server-owned position, velocity, up, forward, pitch, jet, aligning, grounded, gravity source, acceleration, and last acknowledged input sequence. Clients send input (seq, keys, yaw, pitch, toggleJet, alignGravity, reset), never transforms. Ping/pong reports round-trip time in multiplayer; local mode is labeled LOCAL in the HUD. The client smooths authoritative positions and applies unacknowledged look deltas to the camera; it does not advance physical state. Server tick rate shown in HUD is the configured target, not measured CPU throughput.
 
 HUD altitude is measured from feet to nearest spherical surface even outside gravity. Looking-at uses bounding-sphere approximations and includes remote players, planets and ore deposits; it is display-only. Position/velocity and gameplay flags are server state.
 
@@ -112,5 +147,5 @@ Uses Node's built-in test runner, starts an ephemeral localhost server, and chec
 - Static planet definitions and deterministic decorative ore render the same in each browser; editable shared object state is not yet implemented.
 - Simple finite constant-strength gravity fields, simplified spherical collisions, assisted flight cancels gravity.
 - Max 32 simultaneous clients is a guardrail, not a tested capacity. Local/LAN prototype, not production-hardened. No client-side movement prediction beyond camera look; high-latency movement will feel delayed.
-- The server runs in memory; restarting it resets the universe and player IDs.
+- Both worlds run in memory; restarting either resets it and its player IDs. Browser background tabs may throttle or suspend their workers and timers.
 - F3 may be intercepted by ChromeOS depending on function-key settings.
