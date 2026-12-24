@@ -12,6 +12,8 @@ const files = {
   '/index.html': ['index.html','text/html'],
   '/main.js': ['main.js','text/javascript'],
   '/simulation.js': ['simulation.js','text/javascript'],
+  '/pointer-controls.js': ['pointer-controls.js','text/javascript'],
+  '/objects.js': ['objects.js','text/javascript'],
   '/world.js': ['world.js','text/javascript'],
   '/deployment.js': ['deployment.js','text/javascript'],
   '/transport/local.js': ['transport/local.js','text/javascript'],

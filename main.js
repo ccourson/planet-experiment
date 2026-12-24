@@ -2,7 +2,9 @@ import * as pc from './playcanvas.mjs';
 import {openLocal} from './transport/local.js';
 import {openWebSocket} from './transport/websocket.js';
 import {MULTIPLAYER_AVAILABLE} from './deployment.js';
+import {targetObject,placementPreview,carryPose,PICK_REACH} from './objects.js';
 import {INPUT_KEYS} from './world.js';
+import {bindPointerControls} from './pointer-controls.js';
 import {planets,add,sub,mul,dot,len,unit,reset,applyLook,setJetpack,lookDirection,rollAngle} from './simulation.js';
 
 const canvas=document.querySelector('#game'),hud=document.querySelector('#hud');
@@ -21,7 +23,8 @@ app.setCanvasResolution(pc.RESOLUTION_AUTO);
 app.scene.ambientLight=new pc.Color(.35,.35,.4);
 app.start();
 window.addEventListener('resize',()=>app.resizeCanvas());
-const targets=[],remote=new Map();
+const targets=[],remote=new Map(),cubes=new Map();
+const objectPanel=document.querySelector('#object-panel'),interaction=document.querySelector('#interaction');
 function material(color,emissive=false){
   const m=new pc.StandardMaterial();m.diffuse=new pc.Color(...color);
   if(emissive){m.useLighting=false;m.emissive=new pc.Color(...color);}
@@ -71,7 +74,42 @@ function makeAvatar(id){
   return {root,exhaust,view:null,state:null,rotation:new pc.Quat()};
 }
 
+// A distinct geometric cargo block with directional markings, not decorative ore.
+const cargoMaterial=material([.16,.46,.68]),cargoFace=material([.77,.86,.9]),cargoMark=material([.94,.66,.18]);
+function makeCube(id,body=cargoMaterial,face=cargoFace,mark=cargoMark){
+  const root=new pc.Entity(id);app.root.addChild(root);
+  shape('Cargo body','box',[0,0,0],[1,1,1],body,root);
+  shape('Face plate','box',[0,0,-.501],[.68,.68,.006],face,root);
+  shape('Directional stripe','box',[.17,0,-.506],[.15,.68,.007],mark,root);
+  shape('Top stripe','box',[0,.501,-.25],[.66,.006,.16],mark,root);
+  return {root,rotation:new pc.Quat(),view:null,state:null};
+}
+function ghostMaterial(color,opacity){
+  const m=material(color,true);
+  m.opacity=opacity;m.blendType=pc.BLEND_NORMAL;m.depthWrite=false;m.update();
+  return m;
+}
+const green=ghostMaterial([.28,.94,.65],.35),red=ghostMaterial([.98,.25,.22],.36);
+const ghostStripe=ghostMaterial([1,.85,.35],.85);
+const ghost=makeCube('Placement preview',green,green,ghostStripe);
+ghost.root.enabled=false;
+const ghostBody=ghost.root.children.slice(0,2);
+function syncCubes(states){
+  const present=new Set(states.map(o=>o.id));
+  for(const o of states){
+    if(!cubes.has(o.id))cubes.set(o.id,makeCube(o.id));
+    cubes.get(o.id).state=o;
+  }
+  for(const [key,c] of cubes)if(!present.has(key)){c.root.destroy();cubes.delete(key);}
+}
+function clearCubes(){
+  for(const c of cubes.values())c.root.destroy();
+  cubes.clear();ghost.root.enabled=false;objectPanel.hidden=true;interaction.hidden=true;
+}
+
 let transport=null,mode=null,generation=0,id=null,latest=null,local=null,latency=null,sequence=0,pending=[],lastSnapshot=0;
+const actions=[];
+function queueAction(action){if(id&&actions.length<8)actions.push(action);}
 let yaw=0,pitch=0,toggleJet=false,alignRequested=false,resetRequested=false,fps=60,elapsed=0;
 const keys=new Set(),allowed=new Set(INPUT_KEYS);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -91,13 +129,13 @@ let view={...fallback};
 function status(label,online=false){
   connection.textContent=label;connection.classList.toggle('online',online);lamp.classList.toggle('online',online);
 }
-function clearInputs(){keys.clear();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
+function clearInputs(){actions.length=0;keys.clear();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
 function resetSession(){
   generation++;
   transport?.close();transport=null;
   connectButton.hidden=true;id=null;latest=local=null;latency=null;pending=[];sequence=0;lastSnapshot=0;
   view=reset();cameraReady=false;clearInputs();
-  for(const r of remote.values())r.root.destroy();remote.clear();
+  for(const r of remote.values())r.root.destroy();remote.clear();clearCubes();
 }
 function showMenu(){
   resetSession();mode=null;
@@ -120,7 +158,7 @@ function connect(selected){
     }
     if(msg.type==='pong')latency=Math.max(0,performance.now()-msg.t);
     if(msg.type!=='snapshot')return;
-    latest=msg;lastSnapshot=performance.now();
+    latest=msg;lastSnapshot=performance.now();syncCubes(msg.objects??[]);
     local=msg.players.find(p=>p.id===id);
     if(local)pending=pending.filter(p=>p.seq>local.ack);
     const present=new Set();
@@ -153,14 +191,11 @@ connectButton.onclick=()=>connect(mode);
 function send(m){return transport?.send(m)??false;}
 setInterval(()=>{
   if(!id)return;
-  const m={type:'input',seq:sequence+1,keys:[...keys],yaw:clamp(yaw,-Math.PI,Math.PI),pitch:clamp(pitch,-Math.PI,Math.PI),toggleJet,alignGravity:alignRequested,reset:resetRequested};
-  if(send(m)){sequence++;pending.push(m);if(pending.length>180)pending.shift();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
+  const m={type:'input',seq:sequence+1,keys:[...keys],yaw:clamp(yaw,-Math.PI,Math.PI),pitch:clamp(pitch,-Math.PI,Math.PI),toggleJet,alignGravity:alignRequested,reset:resetRequested,action:actions[0]??null};
+  if(send(m)){if(actions.length)actions.shift();sequence++;pending.push(m);if(pending.length>180)pending.shift();yaw=pitch=0;toggleJet=alignRequested=resetRequested=false;}
 },1000/30);
 setInterval(()=>send({type:'ping',t:performance.now()}),1000);
-canvas.addEventListener('click',()=>{
-  if(!id||!menu.hidden)return;
-  try{const p=canvas.requestPointerLock();p?.catch(()=>{});}catch{}
-});
+bindPointerControls(canvas,document,()=>!!id&&menu.hidden,queueAction);
 document.addEventListener('pointerlockchange',()=>{
   const locked=document.pointerLockElement===canvas;
   if(!locked)clearInputs();
@@ -176,13 +211,15 @@ window.addEventListener('keydown',e=>{
   if(e.code==='KeyJ')toggleJet=!toggleJet;
   if(e.code==='KeyR')resetRequested=true;
   if(e.code==='KeyG')alignRequested=true;
+  if(e.code==='KeyF'){e.preventDefault();queueAction('pick');}
+  if(e.code==='KeyX'){e.preventDefault();queueAction('drop');}
 });
 window.addEventListener('keyup',e=>keys.delete(e.code));
 document.addEventListener('mousemove',e=>{
   if(document.pointerLockElement!==canvas)return;
   yaw-=e.movementX*.002;pitch-=e.movementY*.002;
 });
-function pick(pos,dir){
+function pick(pos,dir,objectHit){
   let best=null;
   const candidates=[...targets,...[...remote].filter(([,r])=>r.view).map(([id,r])=>({id,name:'Player',pos:add(r.view.pos,mul(r.view.up,-.42)),radius:.85}))];
   for(const t of candidates){
@@ -191,6 +228,8 @@ function pick(pos,dir){
     const d=-b-Math.sqrt(disc);
     if(d>=0&&(!best||d<best.d))best={...t,d};
   }
+  if(objectHit&&(!best||objectHit.distance<best.d))
+    return {name:'Cargo cube',id:objectHit.object.id,d:objectHit.distance};
   return best;
 }
 function rows(el,data){
@@ -231,13 +270,46 @@ app.on('update',dt=>{
     r.view.up=array(r.root.up);
     r.exhaust.enabled=p.jet;
   }
+  const objectStates=latest?.objects??[];
+  // Render the local held object using the smoothed camera pose; other cubes
+  // interpolate authoritative snapshots. No object physics runs on this client.
+  const actor={...view,forward:dir,up:actualUp,pitch:0};
+  for(const c of cubes.values()){
+    const o=c.state;
+    const next=o.holder===id?{...o,...carryPose(actor,o)}:o;
+    const snap=!c.view||c.view.state!==o.state||o.holder===id||len(sub(c.view.pos,next.pos))>20;
+    orientation(next.forward,next.up,targetRotation);
+    if(snap)c.rotation.copy(targetRotation);
+    else c.rotation.slerp(c.rotation,targetRotation,a);
+    c.view={...next,pos:snap?next.pos:mix(c.view.pos,next.pos,a)};
+    c.root.setPosition(...c.view.pos);c.root.setRotation(c.rotation);
+  }
+  const displayed=[...cubes.values()].filter(c=>c.state.holder!==id).map(c=>c.view);
+  const objectHit=local?targetObject(view.pos,dir,displayed):null;
+  const preview=local?.heldObject?placementPreview(actor,objectStates,[actor,...latest.players.filter(p=>p.id!==id)]):null;
+  ghost.root.enabled=!!preview?.pos&&document.pointerLockElement===canvas;
+  if(ghost.root.enabled){
+    ghost.root.setPosition(...preview.pos);
+    orientation(preview.forward,preview.up,targetRotation);
+    ghost.root.setRotation(targetRotation);
+    const material=preview.valid?green:red;
+    for(const child of ghostBody)if(child.render.material!==material)child.render.material=material;
+  }
+  interaction.hidden=!local||!menu.hidden;
+  if(local){
+    const hint=local.heldObject?(preview?.reason??'Aim at nearby ground')+' · X drop · RMB rotate':
+      objectHit&&objectHit.distance<=PICK_REACH&&!objectHit.object.holder?'F pick up '+objectHit.object.id:'Look at a blue cube and press F';
+    const message=(local.objectMessage?local.objectMessage+'  |  ':'')+hint;
+    if(interaction.textContent!==message)interaction.textContent=message;
+  }
+  objectPanel.hidden=!local||hud.hidden;
   elapsed+=dt;
   if(elapsed<.12)return;elapsed=0;
   if(id&&lastSnapshot&&performance.now()-lastSnapshot>1500)status('WAITING FOR STATE');
   else if(id)status(mode==='solo'?'LOCAL SIMULATION':'CONNECTED',true);
   const s=local,p=planets.find(p=>p.id===s?.source);
   const nearest=local?planets.reduce((a,b)=>len(sub(s.pos,a.center))-a.radius<len(sub(s.pos,b.center))-b.radius?a:b):null;
-  const t=local?pick(view.pos,dir):null;
+  const t=local?pick(view.pos,dir,objectHit):null;
   const referenceUp=p?unit(sub(view.pos,p.center)):[0,1,0];
   const roll=rollAngle(dir,actualUp,referenceUp);
   const elevation=Math.asin(clamp(dot(dir,referenceUp),-1,1));
@@ -253,6 +325,14 @@ app.on('update',dt=>{
     ['Grounded',s?(s.grounded?'YES':'NO'):'—'],['Jetpack',s?(s.jet?'ON':'OFF'):'—'],
     ['Orientation',s?(s.aligning?'ALIGNING':s.jet?'INERTIAL':p?'GRAVITY ALIGNED':'FREE SPACE'):'—'],
     ['Gravity assist',s?(s.jet?'ON':'OFF'):'—'],['FPS',fps.toFixed(0)]
+  ]);
+  const inspected=objectHit?.object??objectStates.find(o=>o.id===local?.heldObject);
+  rows('#object-diagnostics',[
+    ['World objects',objectStates.length],['Held',local?.heldObject??'—'],
+    ['Inspect',inspected?.id??'—'],['State',inspected?.state?.toUpperCase()??'—'],
+    ['Mass',inspected?inspected.mass+' kg':'—'],['Position',inspected?fmt(inspected.pos)+' m':'—'],
+    ['Velocity',inspected?fmt(inspected.vel)+' m/s':'—'],
+    ['Added rotation',local?.heldObject?(local.placementTurns*90)+'°':'—']
   ]);
   rows('#network',[
     ['Mode',mode==='solo'?'SINGLE-PLAYER':mode==='multi'?'MULTIPLAYER':'—'],

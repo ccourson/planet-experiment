@@ -1,6 +1,6 @@
-# Planet Experiment — v0.1.4 Dual-Mode Simulation
+# Planet Experiment — v0.2.2 Placement Input Fix
 
-A browser-based space sandbox prototype with single-player and multiplayer modes. This release shares the same world simulation between a browser Web Worker and the Node.js server, retaining the two planets, radial gravity, first-person controls, assisted jetpack, decorative mineral deposits and diagnostic HUD.
+A browser-based space sandbox prototype with single-player and multiplayer modes. Both modes share the same authoritative world simulation, with two planets, radial gravity, assisted flight and six movable cargo cubes. Pick up, transport, drop, rotate and place objects without changing the flight controls.
 
 ## 1. Chromebook setup (development or multiplayer)
 
@@ -59,7 +59,7 @@ The static build intentionally disables Multiplayer. Run npm start or visit a se
 
 ### Publish via GitHub Pages
 
-1. Push the update to dev, test, then merge to main and tag v0.1.4.
+1. Push the update to dev, test, then merge to main and tag v0.2.2.
 2. On GitHub open the repository **Settings > Pages**; set **Build and deployment > Source** to **GitHub Actions**.
 3. Open **Actions > Publish browser demo > Run workflow** and choose main if the first deployment did not automatically run. The included workflow installs locked dependencies with Node.js 24, runs tests, builds dist/ and deploys only from main.
 4. The expected project URL is https://ccourson.github.io/planet-experiment/ (assuming the repository is public and has that name). Link the published URL from ChrisBot Labs.
@@ -89,7 +89,11 @@ This prototype has no authentication or TLS. Use on a trusted local network only
 | J | Toggle assisted jetpack |
 | Q / E | Roll left / right while flying (90°/second) |
 | G | Level the flight frame with local gravity (one-shot) |
-| R | Reset your player |
+| F | Pick up the cube you are looking at (within 6 m) |
+| X | Drop held cube |
+| Left mouse button | Place held cube on valid ground |
+| Right mouse button | Rotate placement preview by 90° |
+| R | Reset your player (drops held cube) |
 | F3 | Toggle diagnostic HUD |
 | Esc | Release pointer |
 
@@ -101,19 +105,31 @@ The jetpack still cancels gravity and brakes when thrust is released. Press G in
 
 The HUD reports INERTIAL, ALIGNING, GRAVITY ALIGNED or FREE SPACE. Gravity is the field strength, not the acceleration applied with the jetpack enabled. Local up is the rendered camera up vector; pitch and signed roll are relative to radial up inside a gravity field or world +Y outside it. Roll is undefined when looking along that reference axis (displayed as a dash). These angles are diagnostics, not Euler state. The server maintains the authoritative orthonormal basis; PlayCanvas uses quaternions to visually interpolate player orientation.
 
+## Object interaction
+
+1. Start a session and look slightly down. Three blue cargo cubes are nearby on Origin; three more are on Frontier.
+2. Move the crosshair over one, within 6 metres. The interaction hint shows its ID and F to pick up.
+3. Press F. The cube moves with your character, including when walking, rolling or flying across space. You can hold one at a time.
+4. Look at the planetary surface within 8 metres. A green ghost marks valid placement; red means blocked. Right-click rotates the preview by 90 degrees relative to the orientation at pickup. Pickup preserves the cube’s visible attitude; it follows the camera frame while held. The placement preview preserves the previous world heading, adapting it to the surface normal, independently of the direction you look. A placed cube keeps its new heading on subsequent pickup and placement. The HUD’s Added rotation is the adjustment for the current placement, not the absolute heading. Right-click never places or releases the held cube. Only an unmodified left-button press places it, aligned with the surface. The first click captures the pointer without placing cargo.
+5. Press F again to retrieve the placed cube. X drops it freely, inheriting your velocity; gravity pulls it to a planet and surface friction brings it to rest. In free space it drifts.
+6. In multiplayer, try placing a cube near a second player, then let that player pick it up. A cube cannot be held by two players. Resetting or disconnecting releases carried cargo without deleting it.
+
+The diagnostic panel tracks the world object count, held object ID, looked-at or held cube, state, mass, position, velocity and placement rotation. The cube's 10 kg mass is metadata for future inventory and production systems. Each cube is one metre on a side. Placement and pickup are validated against the authoritative simulation, including reach, obstruction by the planet or another cube, and conservative clearance from other cubes and players for placement. Preview feedback is local and approximate; the authority has the final say.
+
 ## Architecture
 
 ```
 Single-player browser --- postMessage --- Web Worker ---- private world
                                              |
-                                      world.js + simulation.js
+                                      world.js + simulation.js + objects.js
                                              |
 Multiplayer browsers ----- WebSockets --- Node server ---- shared world
 
 Both modes: 30 Hz snapshots, 120 Hz physics substeps.
 ```
 
-- world.js: shared authoritative world, player registry, IDs, spawning, validated inputs, stale-input timeout and fixed-step clock.
+- world.js: shared authoritative world, player and object registry, IDs, spawning, validated inputs, stale-input timeout and fixed-step clock.
+- objects.js: deterministic cargo, oriented-box targeting, ownership, held poses, surface placement and dropped-object physics.
 - server.js: static HTTP allowlist, WebSocket connections, heartbeat, rate limiting; delegates simulation to world.js.
 - workers/simulation-worker.js: runs the same world.js in one private browser worker.
 - transport/local.js and transport/websocket.js: common send/close/message interface for the two hosts.
@@ -121,15 +137,17 @@ Both modes: 30 Hz snapshots, 120 Hz physics substeps.
 - scripts/build-static.js: copies browser-only modules and PlayCanvas into dist/.
 - .github/workflows/pages.yml: tests, builds and publishes main to GitHub Pages.
 - simulation.js: pure vector math, planet definitions, radial gravity, position/velocity integration, sphere collision and assisted flight.
-- main.js: PlayCanvas rendering, primitive scenery and remote astronauts, controls, interpolated positions, responsive local camera aim, approximate look-at targeting and HUD.
+- pointer-controls.js: separate pointer capture, secondary-button rotation and primary-button placement.
+- main.js: PlayCanvas rendering, primitive scenery and remote astronauts, controls, interpolated positions, responsive local camera aim, object meshes, placement preview, look-at targeting and HUD.
 - index.html / style.css: canvas and diagnostics, including reconnect control.
 - test/multiplayer.test.js: simulation checks and real WebSocket integration test using two separate clients.
 - test/flight.test.js: straight-flight, alignment, gravity, antipode and walking regressions.
+- test/objects.test.js: ownership, reach, planet occlusion, placement, rotation, drops, interplanetary cargo and disconnect release.
 - test/world.test.js: deterministic shared-world parity, input validation, worker protocol and independent sessions.
 - test/rotation.test.js: full local-axis rotations, directional thrust, roll, alignment and mode transitions.
 - package.json / package-lock.json: locked dependencies.
 
-Protocol (message objects; JSON over WebSockets, structured clone over worker messaging): authority sends welcome (id, tickRate) then snapshots (tick, tickRate, uptime, players). Each player carries server-owned position, velocity, up, forward, pitch, jet, aligning, grounded, gravity source, acceleration, and last acknowledged input sequence. Clients send input (seq, keys, yaw, pitch, toggleJet, alignGravity, reset), never transforms. Ping/pong reports round-trip time in multiplayer; local mode is labeled LOCAL in the HUD. The client smooths authoritative positions and applies unacknowledged look deltas to the camera; it does not advance physical state. Server tick rate shown in HUD is the configured target, not measured CPU throughput.
+Protocol (message objects; JSON over WebSockets, structured clone over worker messaging): authority sends welcome (id, tickRate) then snapshots (tick, tickRate, uptime, players, objects). Each player carries server-owned position, velocity, up, forward, pitch, jet, aligning, grounded, gravity source, acceleration, and last acknowledged input sequence, heldObject, placementTurns and objectMessage. Objects carry unique IDs, position, velocity, up, forward, mass, holder and state (resting, held, placed or free). Held objects also carry a grip basis and the placement reference attitude, derived exclusively by the authority. Clients send input (seq, keys, yaw, pitch, toggleJet, alignGravity, reset, action), never transforms. Action is one of pick, drop, rotate or place; the world derives object selection and placement from the player pose. Ping/pong reports round-trip time in multiplayer; local mode is labeled LOCAL in the HUD. The client smooths authoritative positions and applies unacknowledged look deltas to the camera; it does not advance physical state. Server tick rate shown in HUD is the configured target, not measured CPU throughput.
 
 HUD altitude is measured from feet to nearest spherical surface even outside gravity. Looking-at uses bounding-sphere approximations and includes remote players, planets and ore deposits; it is display-only. Position/velocity and gameplay flags are server state.
 
@@ -139,12 +157,12 @@ HUD altitude is measured from feet to nearest spherical surface even outside gra
 npm test
 ```
 
-Uses Node's built-in test runner, starts an ephemeral localhost server, and checks both gravity and landing, leaving a gravity field, HTTP assets, unique IDs, spawn separation, movement observed by another client, rejection of client-supplied transforms (ignored), jetpack, resets, ping/pong and disconnect cleanup. Flight regression tests also check straight thrust across a gravity boundary, one-shot G alignment, gradual landing alignment, antipodal alignment and preservation of walking. Rotation tests verify opposite rolls, full pitch loops, orthonormality, six-axis thrust, walking limits and alignment. The multiplayer test also confirms that both clients receive the same authoritative roll basis. You do not need to start the game server before running tests.
+Uses Node's built-in test runner, starts an ephemeral localhost server, and checks both gravity and landing, leaving a gravity field, HTTP assets, unique IDs, spawn separation, movement observed by another client, rejection of client-supplied transforms (ignored), jetpack, resets, ping/pong and disconnect cleanup. Flight regression tests also check straight thrust across a gravity boundary, one-shot G alignment, gradual landing alignment, antipodal alignment and preservation of walking. Rotation tests verify opposite rolls, full pitch loops, orthonormality, six-axis thrust, walking limits and alignment. The multiplayer tests confirm that both clients receive the same authoritative roll basis and shared object state during pickup, transfer, placement and disconnect. Object tests verify gravity, free drift, ownership, blocked placement, rotation and flight carrying a cube between planets. The worker protocol test also verifies pickup and release. You do not need to start the game server before running tests.
 
 ## Deliberate limitations
 
-- Prototype only; no account system, persistence, inventory, mining, crafting, ship construction or object/player collisions.
-- Static planet definitions and deterministic decorative ore render the same in each browser; editable shared object state is not yet implemented.
+- Prototype only; no account system, persistence, inventory, mining, crafting, ship construction or general object/player collisions.
+- Six shared cargo cubes per world. Placed cubes attach to the spherical surface; no building grid, stacking, attachments, ore mining, or cube-to-cube/ore/player collision response. Decorative ore is not interactive. Objects and players reset when the world restarts; no inventory UI or persistence yet.
 - Simple finite constant-strength gravity fields, simplified spherical collisions, assisted flight cancels gravity.
 - Max 32 simultaneous clients is a guardrail, not a tested capacity. Local/LAN prototype, not production-hardened. No client-side movement prediction beyond camera look; high-latency movement will feel delayed.
 - Both worlds run in memory; restarting either resets it and its player IDs. Browser background tabs may throttle or suspend their workers and timers.

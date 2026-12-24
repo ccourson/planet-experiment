@@ -20,3 +20,9 @@
 .launch-card footer{display:flex;justify-content:space-between;margin-top:24px;font-size:10px;letter-spacing:1.5px;color:#92aab4}
 #menu-button{position:fixed;top:14px;right:14px;z-index:1;padding:8px 12px}
 @media(max-height:740px){#hud{font-size:10px;padding:8px}h2{margin:6px 0 2px}dl{gap:1px 3px}#help{font-size:10px}}
+
+#object-panel{position:fixed;top:56px;right:14px;width:265px;max-width:calc(100vw - 28px);padding:12px;border:1px solid #47616b;border-radius:6px;background:#09151ee8;pointer-events:none}
+#object-panel h2{margin-top:0}#object-panel dl{grid-template-columns:89px minmax(0,1fr)}
+#interaction{position:fixed;bottom:72px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 28px);text-align:center;padding:8px 14px;background:#09151ee8;border:1px solid #45616d;border-radius:6px;color:#97e2d7;pointer-events:none}
+@media(max-width:850px){#object-panel{width:225px;font-size:10px}#interaction{bottom:90px;font-size:10px}}
+@media(max-width:600px){#object-panel{top:auto;bottom:130px;right:8px;width:175px;padding:6px}#object-panel dl{grid-template-columns:60px 1fr}}

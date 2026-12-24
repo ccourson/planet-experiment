@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import WebSocket from 'ws';
 import { createGameServer } from '../server.js';
-import { planets, reset, step, len, sub, unit, dot } from '../simulation.js';
+import { planets, reset, step, len, sub, unit, dot, cross } from '../simulation.js';
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,timeout=4000){
@@ -45,7 +45,7 @@ test('HTTP assets; two clients share authoritative movement, gravity, player IDs
   t.after(()=>game.close());
   game.server.listen(0,'127.0.0.1');await once(game.server,'listening');
   const port=game.server.address().port, url='ws://127.0.0.1:'+port+'/game';
-  for(const path of ['/','/main.js','/style.css','/simulation.js','/playcanvas.mjs','/world.js','/deployment.js','/transport/local.js','/transport/websocket.js','/workers/simulation-worker.js']){
+  for(const path of ['/','/main.js','/style.css','/simulation.js','/playcanvas.mjs','/world.js','/objects.js','/pointer-controls.js','/deployment.js','/transport/local.js','/transport/websocket.js','/workers/simulation-worker.js']){
     const response=await fetch('http://127.0.0.1:'+port+path);
     assert.equal(response.status,200,path);await response.arrayBuffer();
   }
@@ -90,4 +90,36 @@ test('HTTP assets; two clients share authoritative movement, gravity, player IDs
   assert.equal(a.snapshot.tickRate,30);
   a.ws.send(JSON.stringify({type:'ping',t:123}));await until(()=>a.pong?.t===123);
   b.ws.close();await until(()=>a.snapshot.players.length===1);
+});
+
+test('two WebSocket clients observe the same pickup, transfer, placement and disconnect release',async t=>{
+  const game=createGameServer();
+  t.after(()=>game.close());
+  game.server.listen(0,'127.0.0.1');await once(game.server,'listening');
+  const url='ws://127.0.0.1:'+game.server.address().port+'/game';
+  const a=await client(url),b=await client(url);
+  t.after(()=>{a.ws.terminate();b.ws.terminate();});
+  const id='CUBE-001';
+  const cube=c=>c.snapshot?.objects.find(o=>o.id===id);
+  const aim=(c,pos,action)=>{
+    const p=c.player(c.id),dir=unit(sub(pos,p.pos)),right=unit(cross(p.forward,p.up));
+    c.input([],{yaw:Math.atan2(-dot(dir,right),dot(dir,p.forward)),
+      pitch:Math.asin(Math.max(-1,Math.min(1,dot(dir,p.up))))-p.pitch,action});
+  };
+  await until(()=>a.snapshot.players.length===2&&b.snapshot.players.length===2);
+  aim(a,cube(a).pos,'pick');
+  await until(()=>cube(a).holder===a.id&&cube(b).holder===a.id);
+  aim(b,cube(b).pos,'pick');
+  await until(()=>b.player(b.id).ack===b.seq);
+  assert.equal(cube(b).holder,a.id);
+  assert.equal(b.player(b.id).heldObject,null);
+  aim(a,[4,150,1],'place');
+  await until(()=>cube(a).state==='placed'&&cube(b).state==='placed');
+  assert.deepEqual(cube(a).pos,cube(b).pos);
+  aim(b,cube(b).pos,'pick');
+  await until(()=>cube(a).holder===b.id&&cube(b).holder===b.id);
+  b.ws.close();
+  await until(()=>a.snapshot.players.length===1&&cube(a).holder===null);
+  assert.equal(a.snapshot.objects.length,6);
+  assert.ok(['free','resting'].includes(cube(a).state));
 });
